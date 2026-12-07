@@ -534,14 +534,48 @@ build:
 | `app.name`         | `string`   | **Required.** Application name.                                   |
 | `app.type`         | `string`   | App type: `web`, `cli`, `worker`, `grpc`.                         |
 | `app.version`      | `string`   | App version.                                                      |
+| `app.main`         | `string`   | Main package, relative to the project root. See below.            |
 | `dev.port`         | `int`      | Dev server port.                                                  |
 | `dev.host`         | `string`   | Dev server host (default: `localhost`).                           |
 | `dev.env_file`     | `string`   | Path to `.env` file.                                              |
+| `dev.env`          | `map`      | Env vars `forge dev` sets for the app, over the shell's.          |
 | `dev.docker`       | `object`   | Docker dev overrides (same schema as project-level `dev.docker`). |
 | `build.output`     | `string`   | Binary output name.                                               |
 | `build.dockerfile` | `string`   | Dockerfile path.                                                  |
 | `build.tags`       | `string[]` | Build tags.                                                       |
 | `build.ldflags`    | `string`   | Linker flags.                                                     |
+
+### Several apps, one binary
+
+In a single-module project an app normally lives at `cmd/<name>`. Set `app.main` and the app doesn't need a `cmd/` folder of its own: `forge dev` finds it from `apps/<name>/.forge.yaml` and runs the package `app.main` names. Several apps can point at the same package and tell themselves apart through `dev.env`:
+
+```yaml
+# apps/identity/.forge.yaml
+app:
+  name: identity
+  main: ./cmd/platform
+
+dev:
+  port: 7902
+  env:
+    PLATFORM_SERVICE: identity
+```
+
+```yaml
+# apps/portal/.forge.yaml
+app:
+  name: portal
+  main: ./cmd/platform
+
+dev:
+  port: 7901
+  env:
+    PLATFORM_SERVICE: portal
+```
+
+`forge dev -a identity` and `forge dev -a portal` then build `cmd/platform` once each, into separate binaries, and run them with their own port and env. If `app.main` doesn't contain a main package, discovery fails with the app's name rather than leaving the app out. An app that has a `cmd/<name>` folder and also sets `app.main` runs `app.main`.
+
+`dev.env` wins over the shell's environment, so which app starts never depends on what you've exported. In `--docker` mode it's added to the container's env, below anything `dev.docker.env` sets.
 
 ---
 

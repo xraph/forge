@@ -152,13 +152,28 @@ func (p *DevPlugin) runDev(ctx cli.CommandContext) error {
 			network = obsNetwork
 		}
 
-		return p.runWithDocker(ctx, app, watch, port, network, obsEnv)
+		extraEnv := maps.Clone(obsEnv)
+		if dev := appEnv(app); len(dev) > 0 {
+			if extraEnv == nil {
+				extraEnv = make(map[string]string, len(dev))
+			}
+
+			maps.Copy(extraEnv, dev)
+		}
+
+		return p.runWithDocker(ctx, app, watch, port, network, extraEnv)
 	}
 
 	// The app inherits this process's environment. startObservability only
-	// returns variables that aren't set yet.
+	// returns variables that aren't set yet; dev.env goes on top of both.
 	for k, v := range obsEnv {
 		_ = os.Setenv(k, v)
+	}
+
+	for k, v := range appEnv(app) {
+		if err := os.Setenv(k, v); err != nil {
+			return fmt.Errorf("set %s from app dev.env: %w", k, err)
+		}
 	}
 
 	if watch {
@@ -264,78 +279,149 @@ func (p *DevPlugin) discoverApps() ([]AppInfo, error) {
 	var apps []AppInfo
 
 	if p.config.IsSingleModule() {
-		// For single-module, scan cmd directory
-		structure := p.config.Project.GetStructure()
-		cmdDir := filepath.Join(p.config.RootDir, structure.Cmd)
-		appsDir := filepath.Join(p.config.RootDir, structure.Apps)
+		return p.discoverSingleModuleApps()
+	}
 
-		entries, err := os.ReadDir(cmdDir)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return apps, nil
-			}
+	// For multi-module, scan apps directory
+	appsDir := filepath.Join(p.config.RootDir, "apps")
 
-			return nil, err
+	entries, err := os.ReadDir(appsDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return apps, nil
 		}
 
-		for _, entry := range entries {
-			if entry.IsDir() {
-				mainPath := filepath.Join(cmdDir, entry.Name(), "main.go")
-				if _, err := os.Stat(mainPath); err == nil {
-					appInfo := AppInfo{
-						Name: entry.Name(),
-						Path: filepath.Join(cmdDir, entry.Name()),
-						Type: "app",
-					}
+		return nil, err
+	}
 
-					// Try to load app-level .forge.yaml from apps/{appname}/
-					appConfigDir := filepath.Join(appsDir, entry.Name())
-					if appConfig, err := config.LoadAppConfig(appConfigDir); err == nil {
-						appInfo.AppConfig = appConfig
-					}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			// Look for cmd/server/main.go or cmd/*/main.go
+			appDir := filepath.Join(appsDir, entry.Name())
+			cmdDir := filepath.Join(appDir, "cmd")
 
-					apps = append(apps, appInfo)
+			if _, err := os.Stat(cmdDir); err == nil {
+				appInfo := AppInfo{
+					Name: entry.Name(),
+					Path: cmdDir,
+					Type: "app",
 				}
-			}
-		}
-	} else {
-		// For multi-module, scan apps directory
-		appsDir := filepath.Join(p.config.RootDir, "apps")
 
-		entries, err := os.ReadDir(appsDir)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return apps, nil
-			}
-
-			return nil, err
-		}
-
-		for _, entry := range entries {
-			if entry.IsDir() {
-				// Look for cmd/server/main.go or cmd/*/main.go
-				appDir := filepath.Join(appsDir, entry.Name())
-				cmdDir := filepath.Join(appDir, "cmd")
-
-				if _, err := os.Stat(cmdDir); err == nil {
-					appInfo := AppInfo{
-						Name: entry.Name(),
-						Path: cmdDir,
-						Type: "app",
-					}
-
-					// Try to load app-level .forge.yaml from apps/{appname}/
-					if appConfig, err := config.LoadAppConfig(appDir); err == nil {
-						appInfo.AppConfig = appConfig
-					}
-
-					apps = append(apps, appInfo)
+				// Try to load app-level .forge.yaml from apps/{appname}/
+				if appConfig, err := config.LoadAppConfig(appDir); err == nil {
+					appInfo.AppConfig = appConfig
 				}
+
+				apps = append(apps, appInfo)
 			}
 		}
 	}
 
 	return apps, nil
+}
+
+// discoverSingleModuleApps finds every cmd/<name> with a main.go, then every
+// apps/<name>/.forge.yaml that sets app.main. The second kind lets several
+// apps share one main package without a cmd/ folder each.
+func (p *DevPlugin) discoverSingleModuleApps() ([]AppInfo, error) {
+	structure := p.config.Project.GetStructure()
+	cmdDir := filepath.Join(p.config.RootDir, structure.Cmd)
+	appsDir := filepath.Join(p.config.RootDir, structure.Apps)
+
+	entries, err := os.ReadDir(cmdDir)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+
+	var apps []AppInfo
+
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+
+		if _, err := os.Stat(filepath.Join(cmdDir, entry.Name(), "main.go")); err != nil {
+			continue
+		}
+
+		appInfo := AppInfo{
+			Name: entry.Name(),
+			Path: filepath.Join(cmdDir, entry.Name()),
+			Type: "app",
+		}
+
+		// Try to load app-level .forge.yaml from apps/{appname}/
+		if appConfig, err := config.LoadAppConfig(filepath.Join(appsDir, entry.Name())); err == nil {
+			appInfo.AppConfig = appConfig
+			if appConfig.App.Main != "" {
+				appInfo.Path = filepath.Join(p.config.RootDir, appConfig.App.Main)
+			}
+		}
+
+		apps = append(apps, appInfo)
+	}
+
+	mainApps, err := p.discoverMainApps(appsDir, apps)
+	if err != nil {
+		return nil, err
+	}
+
+	return append(apps, mainApps...), nil
+}
+
+// discoverMainApps finds apps that exist only as apps/<name>/.forge.yaml
+// with app.main set. Apps already in found are skipped.
+func (p *DevPlugin) discoverMainApps(appsDir string, found []AppInfo) ([]AppInfo, error) {
+	entries, err := os.ReadDir(appsDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+
+		return nil, err
+	}
+
+	seen := make(map[string]bool, len(found))
+	for _, app := range found {
+		seen[app.Name] = true
+	}
+
+	var apps []AppInfo
+
+	for _, entry := range entries {
+		if !entry.IsDir() || seen[entry.Name()] {
+			continue
+		}
+
+		appConfig, err := config.LoadAppConfig(filepath.Join(appsDir, entry.Name()))
+		if err != nil || appConfig.App.Main == "" {
+			continue
+		}
+
+		mainDir := filepath.Join(p.config.RootDir, appConfig.App.Main)
+		if _, err := p.findMainFile(mainDir); err != nil {
+			// A typo in app.main should fail loudly rather than hide the app.
+			return nil, fmt.Errorf("app %s: app.main %q: %w", entry.Name(), appConfig.App.Main, err)
+		}
+
+		apps = append(apps, AppInfo{
+			Name:      entry.Name(),
+			Path:      mainDir,
+			Type:      "app",
+			AppConfig: appConfig,
+		})
+	}
+
+	return apps, nil
+}
+
+// appEnv returns the app's dev.env, or nil.
+func appEnv(app *AppInfo) map[string]string {
+	if app.AppConfig == nil {
+		return nil
+	}
+
+	return app.AppConfig.Dev.Env
 }
 
 func (p *DevPlugin) findApp(name string) (*AppInfo, error) {

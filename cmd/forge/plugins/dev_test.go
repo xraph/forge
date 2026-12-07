@@ -324,3 +324,95 @@ func main() {}`
 	assert.Contains(t, appNames, "app2")
 	assert.NotContains(t, appNames, "app3")
 }
+
+func TestDiscoverApps_appMain(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	writeFile := func(rel, content string) {
+		t.Helper()
+
+		path := filepath.Join(tmpDir, rel)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	}
+
+	writeFile("cmd/server/main.go", "package main\nfunc main() {}")
+	writeFile("cmd/platform/main.go", "package main\nfunc main() {}")
+	// Two apps that run the shared platform binary, told apart by env.
+	writeFile("apps/identity/.forge.yaml", `app:
+  name: identity
+  main: ./cmd/platform
+dev:
+  port: 7902
+  env:
+    PLATFORM_SERVICE: identity
+`)
+	writeFile("apps/portal/.forge.yaml", `app:
+  name: portal
+  main: ./cmd/platform
+dev:
+  env:
+    PLATFORM_SERVICE: portal
+`)
+	// A cmd/ app whose config points somewhere else.
+	writeFile("cmd/legacy/main.go", "package main\nfunc main() {}")
+	writeFile("apps/legacy/.forge.yaml", "app:\n  name: legacy\n  main: ./cmd/server\n")
+	// Config without app.main and without a cmd/ folder: not an app.
+	writeFile("apps/docs/.forge.yaml", "app:\n  name: docs\n")
+
+	plugin := &DevPlugin{
+		config: &config.ForgeConfig{
+			RootDir: tmpDir,
+			Project: config.ProjectConfig{
+				Structure: &config.StructureConfig{Cmd: "cmd", Apps: "apps"},
+			},
+		},
+	}
+
+	apps, err := plugin.discoverApps()
+	require.NoError(t, err)
+
+	byName := make(map[string]AppInfo, len(apps))
+	for _, app := range apps {
+		byName[app.Name] = app
+	}
+
+	assert.Len(t, apps, 5)
+	assert.NotContains(t, byName, "docs")
+
+	identity := byName["identity"]
+	assert.Equal(t, filepath.Join(tmpDir, "cmd", "platform"), identity.Path)
+	require.NotNil(t, identity.AppConfig)
+	assert.Equal(t, 7902, identity.AppConfig.Dev.GetPort())
+	assert.Equal(t, map[string]string{"PLATFORM_SERVICE": "identity"}, appEnv(&identity))
+
+	portal := byName["portal"]
+	assert.Equal(t, filepath.Join(tmpDir, "cmd", "platform"), portal.Path)
+	assert.Equal(t, "portal", appEnv(&portal)["PLATFORM_SERVICE"])
+
+	assert.Equal(t, filepath.Join(tmpDir, "cmd", "server"), byName["legacy"].Path)
+	assert.Equal(t, filepath.Join(tmpDir, "cmd", "server"), byName["server"].Path)
+	assert.Nil(t, appEnv(&AppInfo{Name: "bare"}))
+}
+
+func TestDiscoverApps_appMainMissing(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	path := filepath.Join(tmpDir, "apps", "identity", ".forge.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte("app:\n  name: identity\n  main: ./cmd/nope\n"), 0o644))
+
+	plugin := &DevPlugin{
+		config: &config.ForgeConfig{
+			RootDir: tmpDir,
+			Project: config.ProjectConfig{
+				Structure: &config.StructureConfig{Cmd: "cmd", Apps: "apps"},
+			},
+		},
+	}
+
+	_, err := plugin.discoverApps()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "identity")
+	assert.Contains(t, err.Error(), "./cmd/nope")
+}

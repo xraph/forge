@@ -21,6 +21,10 @@
         "version": {
           "type": "string",
           "description": "Application version (semver recommended)."
+        },
+        "main": {
+          "type": "string",
+          "description": "Main package relative to the project root, for an app without its own cmd/<name>. Several apps can share one package and tell themselves apart through dev.env."
         }
       },
       "required": ["name"],
@@ -47,6 +51,13 @@
         },
         "docker": {
           "$ref": "forge.schema.json#/$defs/DockerDevConfig"
+        },
+        "env": {
+          "type": "object",
+          "description": "Environment variables forge dev sets for this app, over the shell's.",
+          "additionalProperties": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false

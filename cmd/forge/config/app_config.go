@@ -46,6 +46,11 @@ type AppSection struct {
 	Name    string `yaml:"name"`
 	Type    string `yaml:"type"` // "web", "cli", "worker", etc.
 	Version string `yaml:"version,omitempty"`
+
+	// Main is the app's main package, relative to the project root, for an
+	// app without its own cmd/<name>. Several apps can share one binary this
+	// way and tell themselves apart through dev.env.
+	Main string `yaml:"main,omitempty"`
 }
 
 // AppDevConfig defines app-specific dev configuration.
@@ -54,6 +59,10 @@ type AppDevConfig struct {
 	Host    string           `yaml:"host,omitempty"`
 	EnvFile string           `yaml:"env_file,omitempty"`
 	Docker  *DockerDevConfig `yaml:"docker,omitempty"`
+
+	// Env is set in the app's environment by `forge dev`, over anything the
+	// shell exports, so which app runs never depends on the shell.
+	Env map[string]string `yaml:"env,omitempty"`
 }
 
 // AppBuildConfig defines app-specific build configuration.
