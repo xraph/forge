@@ -448,13 +448,15 @@ func (p *DevPlugin) runApp(ctx cli.CommandContext, app *AppInfo) error {
 	signal.Notify(sig, terminationSignals...)
 	defer signal.Stop(sig)
 
-	// Find the main.go file
+	// Find the main.go file, then run its whole package.
 	mainPath, err := p.findMainFile(app.Path)
 	if err != nil {
 		return err
 	}
 
-	cmd := exec.CommandContext(ctx.Context(), "go", "run", "-tags", "forge_debug", mainPath)
+	mainPkg := mainPackage(mainPath)
+
+	cmd := exec.CommandContext(ctx.Context(), "go", "run", "-tags", "forge_debug", mainPkg)
 	cmd.Dir = p.config.RootDir
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -684,6 +686,22 @@ func checkDockerAvailable(ctx context.Context) error {
 	return nil
 }
 
+// mainPackage is the package to build for mainFile: its directory, never the
+// file alone. Handing go a single file compiles only that file, so a main
+// package split across main.go and siblings fails with "undefined" for
+// everything the other files declare.
+func mainPackage(mainFile string) string {
+	dir := filepath.Dir(mainFile)
+	if filepath.IsAbs(dir) || dir == "." || dir == ".." ||
+		strings.HasPrefix(dir, "."+string(filepath.Separator)) ||
+		strings.HasPrefix(dir, ".."+string(filepath.Separator)) {
+		return dir
+	}
+
+	// A relative path without a leading ./ reads as an import path to go.
+	return "." + string(filepath.Separator) + dir
+}
+
 func (p *DevPlugin) findMainFile(dir string) (string, error) {
 	// Check for main.go directly
 	mainPath := filepath.Join(dir, "main.go")
@@ -801,7 +819,7 @@ func (aw *appWatcher) buildApp(ctx context.Context) (string, error) {
 
 	binPath := filepath.Join(buildDir, binName)
 
-	cmd := exec.CommandContext(ctx, "go", "build", "-tags", "forge_debug", "-o", binPath, aw.mainFile)
+	cmd := exec.CommandContext(ctx, "go", "build", "-tags", "forge_debug", "-o", binPath, mainPackage(aw.mainFile))
 	cmd.Dir = aw.config.RootDir
 	cmd.Stdout = os.Stdout
 
