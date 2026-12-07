@@ -31,7 +31,7 @@ require (
 	github.com/miekg/dns v1.1.72 // indirect
 	github.com/pierrec/lz4/v4 v4.1.15 // indirect
 	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2 // indirect
-	github.com/xraph/farp v1.3.1 // indirect
+	github.com/xraph/farp v1.3.2-0.20261207234328-a14972790421 // indirect
 	github.com/xraph/farp/discovery v1.3.1 // indirect
 	go.etcd.io/etcd/api/v3 v3.5.17 // indirect
 	go.etcd.io/etcd/client/pkg/v3 v3.5.33 // indirect

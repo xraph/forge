@@ -210,6 +210,11 @@ type RouteInfo struct {
 
 	// Timeout is the per-route handler timeout. Zero means use the default.
 	Timeout time.Duration
+
+	// MaxBodySize is the route's own request body cap in bytes, as set with
+	// WithMaxBodySize. 0 inherits the router-wide limit; negative means no
+	// limit.
+	MaxBodySize int64
 }
 
 // RouteExtension represents a route-level extension (e.g., OpenAPI, custom validation)

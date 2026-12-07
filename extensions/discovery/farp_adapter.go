@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 
 	"github.com/xraph/farp"
@@ -386,6 +387,7 @@ func forgeRoutesToRouteDescriptors(routes []forge.RouteInfo, pathRules []farp.Pa
 			Protocol:    protocol,
 			OperationID: operationID,
 			Timeout:     timeout,
+			MaxBodySize: routeMaxBodySize(route.MaxBodySize),
 			Deprecated:  route.Deprecated,
 			Metadata:    metadata,
 			Public:      public,
@@ -397,4 +399,19 @@ func forgeRoutesToRouteDescriptors(routes []forge.RouteInfo, pathRules []farp.Pa
 	}
 
 	return descriptors
+}
+
+// routeMaxBodySize maps a route's WithMaxBodySize value onto FARP's
+// max_body_size. Both use 0 for "inherit the default". Forge's negative
+// "no limit" has no FARP equivalent (negative is invalid there), so it is
+// sent as the largest possible size and the gateway applies its own ceiling.
+//
+// The router-wide limit is deliberately not sent for routes that inherit it:
+// those routes keep the gateway's default.
+func routeMaxBodySize(limit int64) int64 {
+	if limit < 0 {
+		return math.MaxInt64
+	}
+
+	return limit
 }
