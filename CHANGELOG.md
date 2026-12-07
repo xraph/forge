@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.15.0](https://github.com/xraph/forge/compare/v1.14.3...v1.15.0) (2026-12-07)
+
+
+### Features
+
+* **cmd/forge:** let apps share a main package through app.main and dev.env ([7ad8a35f](https://github.com/xraph/forge/commit/7ad8a35f))
+
+
+### Maintenance
+
+* **changelog:** update CHANGELOG.md for v1.14.3 ([994a72af](https://github.com/xraph/forge/commit/994a72af))
+
 ## [1.14.3](https://github.com/xraph/forge/compare/v1.14.2...v1.14.3) (2026-11-20)
 
 
