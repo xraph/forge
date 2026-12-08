@@ -123,6 +123,7 @@ METRICS_DEADLOCK_FIX.md
 !**/README.md
 !/CONTRIBUTING.md
 !/AGENTS.md
+!/CLAUDE.md
 !docs/**/*.md
 !extensions/dashboard/contract/*.md
 /**/*.disabled
