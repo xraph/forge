@@ -33,8 +33,8 @@ require (
 	github.com/grafana/pyroscope-go v1.4.3
 	github.com/prometheus/client_model v0.6.2
 	github.com/prometheus/common v0.70.1
-	github.com/xraph/farp v1.3.2-0.20261207234328-a14972790421
-	github.com/xraph/farp/discovery v1.3.1
+	github.com/xraph/farp v1.3.2-0.20261208000239-95b4e60113fc
+	github.com/xraph/farp/discovery v1.3.2-0.20261208000239-95b4e60113fc
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.70.0
 	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp v0.21.0
 	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp v1.45.0
