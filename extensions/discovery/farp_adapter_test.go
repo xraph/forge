@@ -1,7 +1,9 @@
 package discovery
 
 import (
+	"encoding/json"
 	"math"
+	"reflect"
 	"testing"
 	"time"
 
@@ -223,5 +225,42 @@ func TestForgeRoutesToRouteDescriptors_fromRouteOptions(t *testing.T) {
 
 	if list.MaxBodySize != 0 || list.Timeout != "" {
 		t.Errorf("list route: MaxBodySize = %d, Timeout = %q; want no limits", list.MaxBodySize, list.Timeout)
+	}
+}
+
+func TestForgeRoutesToRouteDescriptors_metadata(t *testing.T) {
+	type uploadRequest struct {
+		Name string `json:"name"`
+	}
+
+	routes := []forge.RouteInfo{{
+		Name:   "upload",
+		Method: "POST",
+		Path:   "/files",
+		Metadata: map[string]any{
+			"openapi.requestType":   reflect.TypeOf(uploadRequest{}),
+			"openapi.requestSchema": uploadRequest{},
+			"asyncapi.tags":         []string{"files"},
+			"orpc.exclude":          true,
+			"onUpload":              func() {}, // JSON can't encode a func
+			"auth.mode":             "required",
+			"region":                "east",
+		},
+	}}
+
+	descriptors := forgeRoutesToRouteDescriptors(routes, nil)
+	if len(descriptors) != 1 {
+		t.Fatalf("expected 1 descriptor, got %d", len(descriptors))
+	}
+
+	got := descriptors[0].Metadata
+	want := map[string]any{"auth.mode": "required", "region": "east"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("metadata = %v, want %v", got, want)
+	}
+
+	// The manifest is encoded whole, so the route table must encode.
+	if _, err := json.Marshal(descriptors); err != nil {
+		t.Errorf("route table doesn't encode: %v", err)
 	}
 }

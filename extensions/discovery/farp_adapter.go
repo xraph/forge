@@ -354,11 +354,9 @@ func forgeRoutesToRouteDescriptors(routes []forge.RouteInfo, pathRules []farp.Pa
 			metadata = make(map[string]any)
 
 			for k, v := range route.Metadata {
-				if k == "protocol" || k == "public" {
-					continue // already handled as dedicated fields
+				if gatewayMetadata(k, v) {
+					metadata[k] = v
 				}
-
-				metadata[k] = v
 			}
 
 			if route.Summary != "" {
@@ -399,6 +397,33 @@ func forgeRoutesToRouteDescriptors(routes []forge.RouteInfo, pathRules []farp.Pa
 	}
 
 	return descriptors
+}
+
+// internalMetadataPrefixes mark route metadata the router keeps for itself:
+// the OpenAPI, AsyncAPI and oRPC generators read Go types, schema instances
+// and handler patterns from it. Gateways get those schemas from the schema
+// endpoints, not from the route table.
+var internalMetadataPrefixes = []string{"openapi.", "asyncapi.", "orpc."}
+
+// gatewayMetadata reports whether a route metadata entry belongs in the
+// route table. Fields with dedicated descriptor slots and the generators'
+// internal entries stay out, and so does any value JSON can't encode: the
+// manifest is encoded as a whole, so one such value would make the manifest
+// endpoint fail for every route.
+func gatewayMetadata(key string, value any) bool {
+	if key == "protocol" || key == "public" {
+		return false // already handled as dedicated fields
+	}
+
+	for _, prefix := range internalMetadataPrefixes {
+		if strings.HasPrefix(key, prefix) {
+			return false
+		}
+	}
+
+	_, err := json.Marshal(value)
+
+	return err == nil
 }
 
 // routeMaxBodySize maps a route's WithMaxBodySize value onto FARP's
