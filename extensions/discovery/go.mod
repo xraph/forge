@@ -11,8 +11,8 @@ require (
 	github.com/hashicorp/consul/api v1.34.4
 	github.com/stretchr/testify v1.11.1
 	github.com/xraph/confy v1.1.0
-	github.com/xraph/farp v1.3.2-0.20261208000239-95b4e60113fc
-	github.com/xraph/farp/discovery v1.3.2-0.20261208000239-95b4e60113fc
+	github.com/xraph/farp v1.3.2
+	github.com/xraph/farp/discovery v1.3.2
 	github.com/xraph/forge v1.12.9
 	github.com/xraph/vessel v1.0.8
 	go.etcd.io/etcd/client/v3 v3.5.17
