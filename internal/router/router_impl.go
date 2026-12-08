@@ -167,6 +167,7 @@ func newRouteInfo(rt *route) RouteInfo {
 		OperationID:            rt.config.OperationID,
 		Deprecated:             rt.config.Deprecated,
 		Timeout:                rt.config.Timeout,
+		MaxBodySize:            rt.config.MaxBodySize,
 	}
 }
 

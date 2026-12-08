@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/xraph/farp"
 	"github.com/xraph/forge"
@@ -269,5 +271,91 @@ func TestFARPEndpointsWithoutService(t *testing.T) {
 
 	if errResponse["error"] != "service not registered" {
 		t.Errorf("error message = %v, want 'service not registered'", errResponse["error"])
+	}
+}
+
+// TestFARPManifestEndpoint_routeTable checks that per-route limits reach the
+// route_table of the manifest a gateway fetches from /_farp/manifest.
+func TestFARPManifestEndpoint_routeTable(t *testing.T) {
+	const fiveGiB = int64(5) << 30
+
+	app := forge.New(forge.WithConfig(forge.AppConfig{
+		Name:    "files",
+		Version: "1.0.0",
+	}), forge.WithAppLogger(logger.NewNoopLogger()),
+		forge.WithAppMetrics(forge.NewNoOpMetrics()))
+
+	handler := func(forge.Context) error { return nil }
+	if err := app.Router().POST("/api/v1/blobs/files", handler,
+		forge.WithMaxBodySize(fiveGiB),
+		forge.WithTimeout(2*time.Hour),
+	); err != nil {
+		t.Fatalf("register upload route: %v", err)
+	}
+
+	if err := app.Router().GET("/api/v1/blobs/files", handler); err != nil {
+		t.Fatalf("register list route: %v", err)
+	}
+
+	ext := NewExtension(WithConfig(Config{
+		Enabled: true,
+		Backend: "memory",
+		Service: ServiceConfig{Name: "files", Version: "1.0.0", Address: "127.0.0.1", Port: 8080},
+		FARP:    FARPConfig{Enabled: true, AutoRegister: true},
+	})).(*Extension)
+
+	if err := ext.Register(app); err != nil {
+		t.Fatalf("register extension: %v", err)
+	}
+
+	ctx := t.Context()
+	if err := ext.Start(ctx); err != nil {
+		t.Fatalf("start extension: %v", err)
+	}
+	defer func() { _ = ext.Stop(context.Background()) }()
+
+	// PhaseAfterStart hooks don't fire in tests; build the node by hand.
+	if err := ext.initFARPServiceNode(ctx); err != nil {
+		t.Fatalf("init FARP service node: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	app.Router().ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, "/_farp/manifest", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /_farp/manifest status = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var manifest farp.SchemaManifest
+	if err := json.Unmarshal(rec.Body.Bytes(), &manifest); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+
+	routes := make(map[string]farp.RouteDescriptor, len(manifest.RouteTable))
+	for _, r := range manifest.RouteTable {
+		routes[strings.Join(r.Methods, ",")+" "+r.Path] = r
+	}
+
+	upload, ok := routes["POST /api/v1/blobs/files"]
+	if !ok {
+		t.Fatalf("route_table has no POST /api/v1/blobs/files: %+v", manifest.RouteTable)
+	}
+
+	if upload.MaxBodySize != fiveGiB || upload.Timeout != "2h0m0s" {
+		t.Errorf("upload route max_body_size = %d, timeout = %q; want %d, 2h0m0s",
+			upload.MaxBodySize, upload.Timeout, fiveGiB)
+	}
+
+	list, ok := routes["GET /api/v1/blobs/files"]
+	if !ok {
+		t.Fatalf("route_table has no GET /api/v1/blobs/files: %+v", manifest.RouteTable)
+	}
+
+	if list.MaxBodySize != 0 || list.Timeout != "" {
+		t.Errorf("list route = %+v, want no limits", list)
+	}
+
+	if manifest.RoutesChecksum == "" {
+		t.Error("routes_checksum is empty")
 	}
 }

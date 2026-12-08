@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -128,5 +129,99 @@ func TestForgeRoutesToRouteDescriptors_AllInternal(t *testing.T) {
 	}
 	if descriptors := forgeRoutesToRouteDescriptors(routes, farp.InternalPathRules()); descriptors != nil {
 		t.Errorf("expected nil when all routes are internal, got %v", descriptors)
+	}
+}
+
+func TestForgeRoutesToRouteDescriptors_limits(t *testing.T) {
+	const fiveGiB = int64(5) << 30
+
+	tests := []struct {
+		name            string
+		route           forge.RouteInfo
+		wantTimeout     string
+		wantMaxBodySize int64
+	}{
+		{
+			name:  "route without limits keeps the gateway defaults",
+			route: forge.RouteInfo{Method: "GET", Path: "/api/files"},
+		},
+		{
+			name: "route with its own limits",
+			route: forge.RouteInfo{
+				Method:      "POST",
+				Path:        "/api/files",
+				Timeout:     2 * time.Hour,
+				MaxBodySize: fiveGiB,
+			},
+			wantTimeout:     "2h0m0s",
+			wantMaxBodySize: fiveGiB,
+		},
+		{
+			name:            "unlimited body is sent as the largest size",
+			route:           forge.RouteInfo{Method: "PUT", Path: "/api/fs/upload", MaxBodySize: -1},
+			wantMaxBodySize: math.MaxInt64,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			descriptors := forgeRoutesToRouteDescriptors([]forge.RouteInfo{tt.route}, nil)
+			if len(descriptors) != 1 {
+				t.Fatalf("got %d descriptors, want 1", len(descriptors))
+			}
+
+			d := descriptors[0]
+			if d.Timeout != tt.wantTimeout {
+				t.Errorf("Timeout = %q, want %q", d.Timeout, tt.wantTimeout)
+			}
+
+			if d.MaxBodySize != tt.wantMaxBodySize {
+				t.Errorf("MaxBodySize = %d, want %d", d.MaxBodySize, tt.wantMaxBodySize)
+			}
+		})
+	}
+}
+
+// Goes through a real router so the test fails if WithMaxBodySize or
+// WithTimeout stop reaching RouteInfo, not just if the adapter drops them.
+func TestForgeRoutesToRouteDescriptors_fromRouteOptions(t *testing.T) {
+	const fiveGiB = int64(5) << 30
+
+	handler := func(forge.Context) error { return nil }
+	router := forge.NewRouter()
+
+	if err := router.POST("/api/files", handler,
+		forge.WithMaxBodySize(fiveGiB),
+		forge.WithTimeout(time.Hour),
+	); err != nil {
+		t.Fatalf("register upload route: %v", err)
+	}
+
+	if err := router.GET("/api/files", handler); err != nil {
+		t.Fatalf("register list route: %v", err)
+	}
+
+	got := make(map[string]farp.RouteDescriptor)
+	for _, d := range forgeRoutesToRouteDescriptors(router.Routes(), farp.InternalPathRules()) {
+		got[d.Methods[0]+" "+d.Path] = d
+	}
+
+	upload, ok := got["POST /api/files"]
+	if !ok {
+		t.Fatalf("no descriptor for POST /api/files in %v", got)
+	}
+
+	if upload.MaxBodySize != fiveGiB || upload.Timeout != "1h0m0s" {
+		t.Errorf("upload route: MaxBodySize = %d, Timeout = %q; want %d, 1h0m0s",
+			upload.MaxBodySize, upload.Timeout, fiveGiB)
+	}
+
+	list, ok := got["GET /api/files"]
+	if !ok {
+		t.Fatalf("no descriptor for GET /api/files in %v", got)
+	}
+
+	if list.MaxBodySize != 0 || list.Timeout != "" {
+		t.Errorf("list route: MaxBodySize = %d, Timeout = %q; want no limits", list.MaxBodySize, list.Timeout)
 	}
 }

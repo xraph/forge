@@ -314,6 +314,7 @@ func (e *Extension) startServiceNode(ctx context.Context, discoveryService *Serv
 		Tags:           instance.Tags,
 		Providers:      providers,
 		Routes:         routeDescriptors,
+		RouteTable:     routeDescriptors, // served as route_table; gateways read per-route limits here
 		MountStrategy:  farp.MountStrategyService,
 		BasePath:       "",
 		PathRules:      e.config.FARP.PathRules,
