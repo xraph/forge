@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.15.1](https://github.com/xraph/forge/compare/v1.15.0...v1.15.1) (2026-12-08)
+
+
+### Features
+
+* **discovery:** send each route's body size and timeout limits over FARP (#135) ([e78ef33a](https://github.com/xraph/forge/commit/e78ef33a))
+
+
+### Bug Fixes
+
+* **cmd/forge:** build the app's main package in forge dev, not main.go alone ([2f92420b](https://github.com/xraph/forge/commit/2f92420b))
+
+
+### Maintenance
+
+* **changelog:** update CHANGELOG.md for v1.15.0 ([f26d2b70](https://github.com/xraph/forge/commit/f26d2b70))
+
 ## [1.15.0](https://github.com/xraph/forge/compare/v1.14.3...v1.15.0) (2026-12-07)
 
 
