@@ -80,6 +80,15 @@ export interface OperationMeta {
   /** See `bodyCodec`. */
   readonly responseCodec?: CodecRef;
   /**
+   * Media type essences this operation declares as file downloads (a binary
+   * string schema) although the generated client's content-type rule would
+   * read them as JSON or text: an XLIFF or CSV export. Forwarded onto the
+   * request config, so `HTTPClient#request` returns such a response as a Blob,
+   * as the typed method does. Absent on every other operation, and from every
+   * manifest generated before the field existed.
+   */
+  readonly binaryResponseTypes?: readonly string[];
+  /**
    * `'sse'` marks a request stream: an operation whose response body is a
    * stream of server-sent events rather than one document. An agent chat that
    * POSTs a message and streams the reply is one; so is a log tail at
@@ -137,6 +146,8 @@ export interface RestRequestConfig {
    */
   bodyCodec?: CodecRef | undefined;
   responseCodec?: CodecRef | undefined;
+  /** Forwarded from `OperationMeta.binaryResponseTypes`, for the same reason. */
+  binaryResponseTypes?: readonly string[] | undefined;
   /**
    * The fetch credentials mode, forwarded from `RestTransportOptions`.
    *
@@ -508,6 +519,9 @@ export class RestTransport implements Transport {
     if (request.meta.bodyCodec !== undefined) config.bodyCodec = request.meta.bodyCodec;
     if (request.meta.responseCodec !== undefined) {
       config.responseCodec = request.meta.responseCodec;
+    }
+    if (request.meta.binaryResponseTypes !== undefined) {
+      config.binaryResponseTypes = request.meta.binaryResponseTypes;
     }
 
     return config;

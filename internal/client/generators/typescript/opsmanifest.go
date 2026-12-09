@@ -646,8 +646,8 @@ func writeOperationFields(
 	writeOperationRow(buf, operationRow(ep, spec, config, known, needsCodecs), indent, codecRef)
 
 	// The same list the typed method puts on its RequestConfig, for a generic
-	// caller that builds the config from this manifest. (client-core's
-	// RestTransport does not forward it yet; its size budget has no room.)
+	// caller that builds the config from this manifest; client-core's
+	// RestTransport, behind the generated hooks, is one and forwards it.
 	// Dropped when empty, like idempotent. Not part of TableOp: the parity tables describe the cache
 	// contract, and this is a decoding hint only the TypeScript runtime reads.
 	if binary := binaryResponseMediaTypes(ep, spec); len(binary) > 0 {
