@@ -65,7 +65,7 @@ func (g *OpsManifestGenerator) Generate(spec *client.APISpec, config client.Gene
 		}
 	}
 
-	buf.WriteString(g.generateMeta(needsCodecs, anyIdempotent(spec)))
+	buf.WriteString(g.generateMeta(needsCodecs, anyIdempotent(spec), len(spec.RequestStreams) > 0))
 	buf.WriteString("\n")
 
 	rows := entityRows(spec, config)
@@ -149,7 +149,9 @@ func (g *OpsManifestGenerator) GenerateModules(
 	g.writeStreams(&streamBuf, spec, decodeStreams)
 	files["src/stream-bindings.ts"] = endWithNewline(streamBuf.String())
 
-	naming := newOpModuleNaming(operationKeys(spec.Endpoints))
+	// Over the request streams too, which come after every REST operation, so
+	// a stream never renames an existing module.
+	naming := newOpModuleNaming(operationKeys(allOperationEndpoints(spec)))
 
 	// The codec modules' own names, not ones rendered here from the id. The
 	// codec writer deduplicates filenames case-insensitively and identifiers
@@ -185,6 +187,27 @@ func (g *OpsManifestGenerator) GenerateModules(
 		files["src/ops/"+naming.files[i]+".ts"] = buf.String()
 	}
 
+	for i := range spec.RequestStreams {
+		rs := &spec.RequestStreams[i]
+		n := len(spec.Endpoints) + i
+
+		var buf strings.Builder
+
+		buf.WriteString("import type { OperationMeta } from '../ops';\n")
+
+		if codecID := requestStreamRow(rs, needsCodecs).BodyCodec; codecID != "" {
+			fmt.Fprintf(&buf, "import { %s } from '../codecs/%s';\n",
+				codecNaming.constName(codecID), codecNaming.file(codecID))
+		}
+
+		buf.WriteString("\n")
+		fmt.Fprintf(&buf, "export const %s = {\n", naming.consts[n])
+		writeRequestStreamFields(&buf, rs, needsCodecs, "  ", codecNaming.constName)
+		buf.WriteString("} as const satisfies OperationMeta;\n")
+
+		files["src/ops/"+naming.files[n]+".ts"] = buf.String()
+	}
+
 	return files
 }
 
@@ -194,7 +217,7 @@ func (g *OpsManifestGenerator) GenerateModules(
 // per-operation modules do not get a copy: they import the type from './ops'
 // with `import type`, which every bundler erases, so naming it costs them
 // nothing and there is one declaration rather than two that could drift.
-func (g *OpsManifestGenerator) generateMeta(needsCodecs, idempotent bool) string {
+func (g *OpsManifestGenerator) generateMeta(needsCodecs, idempotent, streams bool) string {
 	var buf strings.Builder
 
 	buf.WriteString(`/**
@@ -270,6 +293,21 @@ export interface OperationMeta {
    * outbox may replay this write after an uncertain outcome.
    */
   readonly idempotent?: boolean;
+`)
+	}
+
+	// Declared only when a request stream exists, so every other client emits
+	// the interface it always did.
+	if streams {
+		buf.WriteString(`  /**
+   * 'sse' marks a request stream: an operation answered as server-sent events,
+   * sent with streamRequest or bound with requestStream from
+   * @forge-go/client-core, or called as the RESTClient method of the same name.
+   * Never a query or a mutation, and never cached.
+   */
+  readonly stream?: 'sse';
+  /** The event names the stream declares. A server may still send others. */
+  readonly events?: readonly string[];
 `)
 	}
 
@@ -569,6 +607,14 @@ func (g *OpsManifestGenerator) writeOps(
 		buf.WriteString("  },\n")
 	}
 
+	// Request streams after every REST operation, so adding one never moves
+	// an existing row.
+	for i, key := range requestStreamKeys(spec) {
+		fmt.Fprintf(buf, "  %s: {\n", tsKey(key))
+		writeRequestStreamFields(buf, &spec.RequestStreams[i], needsCodecs, "    ", tableCodecRef)
+		buf.WriteString("  },\n")
+	}
+
 	buf.WriteString("} as const satisfies Record<string, OperationMeta>;\n\n")
 }
 
@@ -583,8 +629,12 @@ func writeOperationFields(
 	buf *strings.Builder, ep *client.Endpoint, spec *client.APISpec, config client.GeneratorConfig,
 	known map[string]bool, needsCodecs bool, indent string, codecRef func(string) string,
 ) {
-	row := operationRow(ep, spec, config, known, needsCodecs)
+	writeOperationRow(buf, operationRow(ep, spec, config, known, needsCodecs), indent, codecRef)
+}
 
+// writeOperationRow renders a resolved row, one field per line. Shared by REST
+// operations and request streams, which resolve their rows differently.
+func writeOperationRow(buf *strings.Builder, row client.TableOp, indent string, codecRef func(string) string) {
 	fmt.Fprintf(buf, "%smethod: %s,\n", indent, tsString(row.Method))
 	fmt.Fprintf(buf, "%spath: %s,\n", indent, tsString(row.Path))
 

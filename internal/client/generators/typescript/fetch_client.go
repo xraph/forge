@@ -25,6 +25,11 @@ func (g *FetchClientGenerator) GenerateBaseClient(spec *client.APISpec, config c
 	// and fail tsc (TS2307 "Cannot find module './codecs'").
 	needsCodecs := codecsNeeded(config)
 
+	// Whether any operation answers as a request stream. Everything the stream
+	// path adds below is gated on it, so a client without one is generated
+	// byte for byte as before.
+	streams := len(spec.RequestStreams) > 0
+
 	// Imports
 	buf.WriteString("// Base HTTP client using native fetch\n")
 
@@ -111,6 +116,12 @@ func (g *FetchClientGenerator) GenerateBaseClient(spec *client.APISpec, config c
 	buf.WriteString("  // genuinely empty text/plain or binary body is valid data for an\n")
 	buf.WriteString("  // endpoint that never declared a no-content response.\n")
 	buf.WriteString("  allowEmptyBody?: boolean;\n")
+
+	if streams {
+		buf.WriteString("  // Set by stream() for a request stream: executeRequest hands the\n")
+		buf.WriteString("  // response back unread once its headers are in, instead of parsing it.\n")
+		buf.WriteString("  stream?: boolean | undefined;\n")
+	}
 
 	// bodyCodec/responseCodec are declared only when codecsNeeded(config):
 	// under NamingPreserve with no FieldOverrides, rest.go never sets
@@ -550,8 +561,31 @@ func (g *FetchClientGenerator) GenerateBaseClient(spec *client.APISpec, config c
 
 	buf.WriteString("      // Handle non-OK responses\n")
 	buf.WriteString("      if (!response.ok) {\n")
+
+	if streams {
+		buf.WriteString("        if (requestConfig.stream) {\n")
+		buf.WriteString("          await this.handleStreamErrorResponse(response, requestConfig);\n")
+		buf.WriteString("        }\n")
+	}
+
 	buf.WriteString("        await this.handleErrorResponse(response);\n")
 	buf.WriteString("      }\n\n")
+
+	if streams {
+		buf.WriteString("      // A request stream resolves with the response itself, its body unread,\n")
+		buf.WriteString("      // so the caller can read it as server-sent events. The timeout below is\n")
+		buf.WriteString("      // cleared on the way out, so it bounds the wait for the headers only.\n")
+		buf.WriteString("      if (requestConfig.stream) {\n")
+		buf.WriteString("        const streamType = mediaEssence(response.headers.get('content-type'));\n")
+		buf.WriteString("        if (streamType !== 'text/event-stream') {\n")
+		buf.WriteString("          await response.body?.cancel().catch(() => {});\n")
+		buf.WriteString("          throw new Error(\n")
+		buf.WriteString("            `${requestConfig.method} ${requestConfig.url}: expected text/event-stream, got ${streamType || 'no content type'}`\n")
+		buf.WriteString("          );\n")
+		buf.WriteString("        }\n")
+		buf.WriteString("        return response as unknown as T;\n")
+		buf.WriteString("      }\n\n")
+	}
 
 	buf.WriteString("      // Parse response.\n")
 	buf.WriteString("      //\n")
@@ -685,6 +719,36 @@ func (g *FetchClientGenerator) GenerateBaseClient(spec *client.APISpec, config c
 
 	buf.WriteString("    throw new HTTPError(response.status, message, code, details);\n")
 	buf.WriteString("  }\n\n")
+
+	if streams {
+		buf.WriteString(`  // A request stream's failure: the JSON body's message, else its error,
+  // else the body text, else the method, path and status.
+  private async handleStreamErrorResponse(response: Response, config: RequestConfig): Promise<never> {
+    const text = await response.text().catch(() => '');
+    let errorData: any;
+    try {
+      errorData = JSON.parse(text);
+    } catch {
+      errorData = undefined;
+    }
+    const said = errorData?.message || errorData?.error;
+    const message = (typeof said === 'string' && said) ||
+      text ||
+      ` + "`${config.method} ${config.url}: ${response.status}`" + `;
+    throw new HTTPError(response.status, message, errorData?.code || '', errorData?.details || errorData);
+  }
+
+  // Send a request stream: resolves with the response once its headers are
+  // in, leaving the body to be read as server-sent events. It goes out exactly
+  // as request() sends it (URL, headers, interceptors, body and codec), and a
+  // non-2xx throws the same HTTPError. Never retried, because a stream is
+  // often a POST and the server may already have acted on it.
+  stream(config: RequestConfig): Promise<Response> {
+    return this.request<Response>({ ...config, stream: true, retry: { maxAttempts: 1 } });
+  }
+
+`)
+	}
 
 	// Should retry method
 	buf.WriteString("  private shouldRetry(error: any, attempt: number, config: RetryConfig): boolean {\n")

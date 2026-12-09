@@ -79,6 +79,13 @@
       "gzip": true
     },
     {
+      "name": "request streams",
+      "path": "dist/index.js",
+      "import": "{ RestTransport, streamRequest, requestStream }",
+      "limit": "2.8 kB",
+      "gzip": true
+    },
+    {
       "name": "core, REST only",
       "path": "dist/index.js",
       "import": "{ QueryCache, RestTransport, EntityStore, query, mutation, configureClient, manualScheduler }",

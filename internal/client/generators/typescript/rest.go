@@ -21,6 +21,17 @@ type RESTGenerator struct {
 	// Generate more than once on the same instance) never leaks a prior
 	// call's warnings into the next one.
 	warnings []string
+
+	// streams maps each request stream's operation, as inserted into the
+	// endpoint tree, to the frame type its method yields. Set by Generate.
+	streams map[*client.Endpoint]*streamCall
+}
+
+// streamCall is what generateMethodBody needs to emit a request stream
+// method instead of a REST one.
+type streamCall struct {
+	// event is the stream's event union type, or "" when it declares none.
+	event string
 }
 
 // NewRESTGenerator creates a new REST generator.
@@ -151,6 +162,11 @@ func (r *RESTGenerator) Generate(spec *client.APISpec, config client.GeneratorCo
 	// `import type`: RequestConfig is a type, and verbatimModuleSyntax refuses
 	// a type imported as a value.
 	buf.WriteString("import type { RequestConfig } from './fetch';\n")
+
+	if len(spec.RequestStreams) > 0 {
+		buf.WriteString("import type { SSEFrame, StreamOptions } from './request-stream';\n")
+	}
+
 	fmt.Fprintf(&buf, "import { %s } from './client';\n", base)
 	buf.WriteString("import * as types from './types';\n")
 
@@ -166,11 +182,31 @@ func (r *RESTGenerator) Generate(spec *client.APISpec, config client.GeneratorCo
 
 	buf.WriteString("\n")
 
+	// The request streams' event unions and payload maps, ahead of the class
+	// whose methods name them.
+	names := requestStreamTypeNames(spec)
+	r.writeRequestStreamTypes(&buf, spec, names)
+
 	// Extend the main client class
 	fmt.Fprintf(&buf, "export class RESTClient extends %s {\n", base)
 
 	// Build endpoint tree from all endpoints
 	tree := r.buildEndpointTree(spec.Endpoints)
+
+	// Request streams are methods of the same namespaces, named the same way.
+	r.streams = make(map[*client.Endpoint]*streamCall, len(spec.RequestStreams))
+
+	for i := range spec.RequestStreams {
+		ep := &spec.RequestStreams[i].Endpoint
+
+		opID := ep.OperationID
+		if opID == "" {
+			opID = r.generateOperationIDFromPath(*ep)
+		}
+
+		r.insertIntoTree(tree, strings.Split(opID, "."), ep)
+		r.streams[ep] = &streamCall{event: names[i].event}
+	}
 
 	// Generate nested properties from tree
 	r.generateTreeNode(&buf, tree, spec, config, 2, true)
@@ -280,6 +316,31 @@ func (r *RESTGenerator) generateArrowFunction(buf *strings.Builder, methodName s
 		params += ", "
 	}
 
+	// A request stream returns its frames as they arrive, so it is a plain
+	// arrow returning an AsyncIterable rather than an async one.
+	if stream := r.streams[endpoint]; stream != nil {
+		frame := "SSEFrame"
+		if stream.event != "" {
+			frame = "SSEFrame<" + stream.event + ">"
+		}
+
+		member := tsPropertyKey(methodName) + ": "
+		if isRoot {
+			member = "public readonly " + tsPropertyKey(methodName) + " = "
+		}
+
+		fmt.Fprintf(buf, "%s%s(%soptions?: StreamOptions): AsyncIterable<%s> => {\n", indentStr, member, params, frame)
+		r.generateMethodBody(buf, endpoint, spec, config, indent+2)
+
+		if isRoot {
+			fmt.Fprintf(buf, "%s};\n\n", indentStr)
+		} else {
+			fmt.Fprintf(buf, "%s},\n\n", indentStr)
+		}
+
+		return
+	}
+
 	params += "options?: { signal?: AbortSignal; retry?: { maxAttempts?: number } }"
 
 	returnType, _ := r.generateReturnType(*endpoint, spec)
@@ -349,6 +410,8 @@ func (r *RESTGenerator) generateMethodBody(buf *strings.Builder, endpoint *clien
 
 	// Only forward a `body` when a matching `body` parameter was generated
 	// (see generateParameters); otherwise the shorthand references nothing.
+	stream := r.streams[endpoint]
+
 	if r.hasBodyParam(endpoint) {
 		fmt.Fprintf(buf, "%s  body,\n", indentStr)
 
@@ -368,8 +431,13 @@ func (r *RESTGenerator) generateMethodBody(buf *strings.Builder, endpoint *clien
 		// a bodyCodec value here would reference a table that doesn't
 		// exist, and a warning about failing to resolve one would be noise
 		// about renaming machinery that isn't running at all.
+		bodyCodecRef := requestBodyCodecRef
+		if stream != nil {
+			bodyCodecRef = streamBodyCodecRef
+		}
+
 		if codecsNeeded(config) {
-			if codecID, warning := requestBodyCodecRef(endpoint); codecID != "" {
+			if codecID, warning := bodyCodecRef(endpoint); codecID != "" {
 				fmt.Fprintf(buf, "%s  bodyCodec: CODECS[%s],\n", indentStr, jsonString(codecID))
 			} else if warning != "" {
 				r.warnings = append(r.warnings, warning)
@@ -394,6 +462,21 @@ func (r *RESTGenerator) generateMethodBody(buf *strings.Builder, endpoint *clien
 	}
 
 	fmt.Fprintf(buf, "%s  signal: options?.signal,\n", indentStr)
+
+	// A request stream is never retried and its response is never a document
+	// to decode, so it stops here.
+	if stream != nil {
+		fmt.Fprintf(buf, "%s};\n\n", indentStr)
+
+		if stream.event != "" {
+			fmt.Fprintf(buf, "%sreturn this.streamRequest<%s>(config, options);\n", indentStr, stream.event)
+		} else {
+			fmt.Fprintf(buf, "%sreturn this.streamRequest(config, options);\n", indentStr)
+		}
+
+		return
+	}
+
 	fmt.Fprintf(buf, "%s  retry: options?.retry,\n", indentStr)
 
 	// Tell executeRequest whether an empty body is a legitimate outcome for

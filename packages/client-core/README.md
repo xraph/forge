@@ -465,6 +465,42 @@ is the reader the tombstone exists for, and retiring the dispatch any earlier
 would let a response expire the very stamp it is about to consult, undoing the
 delete it straddles by its own arrival.
 
+### Request streams
+
+An operation marked `stream: 'sse'` in the manifest answers with server-sent
+events: an agent chat that `POST`s a message and streams the reply. It is never a
+query or a mutation, and nothing about it is cached. Send it through the same
+transport:
+
+```ts
+import { requestStream } from '@forge-go/client-core';
+
+const chat = requestStream<'content_delta' | 'message_end'>(ops.agentsChatStream);
+
+for await (const frame of chat({ path: { id }, body: { message } }, { signal, lastEventId })) {
+  if (frame.event === 'content_delta') append(JSON.parse(frame.data));
+}
+```
+
+The binding resolves the configured cache when it is called and sends through
+its `RestTransport`: the same base URL, path substitution, query, body codec,
+credentials mode and `AuthProvider`, plus `Accept: text/event-stream` and
+`Last-Event-ID` when resuming. A 401 before the first frame takes the same
+single-flight refresh and one retry as a request; nothing is retried after a
+frame was read. A non-2xx fails with the status and the server's message (JSON
+`message`, else JSON `error`, else the body text, else `<METHOD> <path>:
+<status>`), and a 2xx that is not `text/event-stream` fails rather than being
+parsed. Frames arrive raw (`{ event?, id?, data, retry? }`, `data` a string).
+Aborting the signal, or leaving the loop, ends the iteration and releases the
+body. There is no automatic reconnect: call again with the last `id` you saw.
+
+`streamRequest(transport, request)` is the same call without a binding, and
+`readSSE(body, signal)` and `SSEParser` are the parser on its own. The transport
+reaches the network through the client's optional `stream(config)` method, which
+a generated `HTTPClient` has when its document declares a request stream; an
+adapter that routes `request` must route `stream` the same way. The stream code
+is tree-shaken out of a bundle that does not import it.
+
 ## Stream binding
 
 ```ts

@@ -298,7 +298,12 @@ export class QueryCache {
    */
   observer: CacheObserver | undefined;
 
-  private readonly transport: Transport;
+  /**
+   * The transport this cache runs operations through. Public so a request
+   * stream (`requestStream`) can be sent through the same configured
+   * transport, credentials and refresh as the cache's own requests.
+   */
+  readonly transport: Transport;
   private readonly limit: number;
   private readonly now: () => number;
   private readonly staleTime: number;

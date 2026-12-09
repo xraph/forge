@@ -79,6 +79,24 @@ export interface OperationMeta {
   readonly bodyCodec?: CodecRef;
   /** See `bodyCodec`. */
   readonly responseCodec?: CodecRef;
+  /**
+   * `'sse'` marks a request stream: an operation whose response body is a
+   * stream of server-sent events rather than one document. An agent chat that
+   * POSTs a message and streams the reply is one; so is a log tail at
+   * `/instances/{id}/logs`, which an EventSource cannot address.
+   *
+   * Such an operation is never a query or a mutation. It is run with
+   * `streamRequest` or bound with `requestStream`, which send it the way
+   * `RestTransport` sends any operation and yield its frames. Absent on every
+   * other operation.
+   */
+  readonly stream?: 'sse';
+  /**
+   * The event names a request stream declares, from the AsyncAPI channel that
+   * describes it. A server may still send others; this is what the document
+   * promised, not a filter.
+   */
+  readonly events?: readonly string[];
 }
 
 /** One operation invocation, as the query cache hands it to a transport. */
@@ -142,6 +160,18 @@ export interface RestRequestConfig {
  */
 export interface RestClientLike {
   request<T>(config: RestRequestConfig): Promise<T>;
+  /**
+   * Send a request stream and resolve with its response once the headers are
+   * in, leaving the body unread. See `streamRequest`.
+   *
+   * Optional, so a client generated before request streams existed, or an
+   * adapter that only routes `request`, still satisfies this. A generated
+   * client that has request streams implements it on `HTTPClient`, with the
+   * same URL, header, body and codec handling as `request` and no retry. It may
+   * throw for a non-2xx status, as `request` does, or resolve with that
+   * response; `streamRequest` turns either into the same error.
+   */
+  stream?(config: RestRequestConfig): Promise<Response>;
 }
 
 /** How a delay is taken. Injected so retry backoff is testable without timers. */
@@ -391,33 +421,8 @@ export class RestTransport implements Transport {
   }
 
   async execute(request: TransportRequest): Promise<unknown> {
-    const method = request.meta.method.toUpperCase();
-    const config: RestRequestConfig = {
-      method,
-      // The operation name is threaded through so a missing path parameter
-      // reports as `GET /orders/{id}` -- what the manifest calls this
-      // operation -- rather than as a bare path.
-      url:
-        this.baseUrl +
-        operationUrl(request.meta.path, request.args, `${method} ${request.meta.path}`),
-      body: request.args.body,
-      signal: request.signal,
-      // The generated client's own retry loop, disabled. See the class comment.
-      retry: { maxAttempts: 1 },
-      ...(this.credentials === undefined ? {} : { credentials: this.credentials }),
-    };
-
-    if (request.headers !== undefined) config.headers = { ...request.headers };
-
-    // Assigned only when present, rather than always assigned as possibly
-    // undefined, so this compiles under `exactOptionalPropertyTypes` -- which
-    // the generated clients are already built to satisfy.
-    if (request.meta.bodyCodec !== undefined) config.bodyCodec = request.meta.bodyCodec;
-    if (request.meta.responseCodec !== undefined) {
-      config.responseCodec = request.meta.responseCodec;
-    }
-
-    const limit = IDEMPOTENT.has(method) ? this.attempts : 1;
+    const config = this.build(request);
+    const limit = IDEMPOTENT.has(config.method) ? this.attempts : 1;
     const observer = this.observer;
     // Built only when somebody is watching. `watch?.(...)` does not evaluate
     // its argument when `watch` is undefined, so an unwatched transport does
@@ -460,6 +465,55 @@ export class RestTransport implements Transport {
   }
 
   /**
+   * Send an operation with this transport's URL, credentials and 401 refresh,
+   * through `run` rather than `request`, and without the retry policy.
+   *
+   * The seam `streamRequest` sends a request stream through, so a stream gets
+   * the same base URL, credentials mode, `AuthProvider` and single-flight
+   * refresh as every other operation on this transport. No retry, because a
+   * stream may be a `POST`; the 401 path still applies, because a 401 means
+   * the server acted on nothing.
+   */
+  dispatch<T>(
+    request: TransportRequest,
+    run: (client: RestClientLike, config: RestRequestConfig) => Promise<T>,
+  ): Promise<T> {
+    return this.send(this.build(request), request.meta, undefined, (config) =>
+      run(this.client, config),
+    );
+  }
+
+  private build(request: TransportRequest): RestRequestConfig {
+    const method = request.meta.method.toUpperCase();
+    const config: RestRequestConfig = {
+      method,
+      // The operation name is threaded through so a missing path parameter
+      // reports as `GET /orders/{id}` -- what the manifest calls this
+      // operation -- rather than as a bare path.
+      url:
+        this.baseUrl +
+        operationUrl(request.meta.path, request.args, `${method} ${request.meta.path}`),
+      body: request.args.body,
+      signal: request.signal,
+      // The generated client's own retry loop, disabled. See the class comment.
+      retry: { maxAttempts: 1 },
+      ...(this.credentials === undefined ? {} : { credentials: this.credentials }),
+    };
+
+    if (request.headers !== undefined) config.headers = { ...request.headers };
+
+    // Assigned only when present, rather than always assigned as possibly
+    // undefined, so this compiles under `exactOptionalPropertyTypes` -- which
+    // the generated clients are already built to satisfy.
+    if (request.meta.bodyCodec !== undefined) config.bodyCodec = request.meta.bodyCodec;
+    if (request.meta.responseCodec !== undefined) {
+      config.responseCodec = request.meta.responseCodec;
+    }
+
+    return config;
+  }
+
+  /**
    * One attempt, including the 401 path.
    *
    * The refresh retry is deliberately *inside* the retry loop rather than
@@ -470,11 +524,12 @@ export class RestTransport implements Transport {
    * transient failure, and looping on it is how a client hammers a login
    * endpoint.
    */
-  private async send(
+  private async send<T>(
     config: RestRequestConfig,
     meta: OperationMeta,
     watch?: (event: RequestEvent) => void,
-  ): Promise<unknown> {
+    call: (config: RestRequestConfig) => Promise<T> = (c) => this.client.request<T>(c),
+  ): Promise<T> {
     // Read *after* the credentials, not before. `credentials` may await, and a
     // refresh landing inside that window would make this request look older
     // than the credential it is actually carrying -- costing one spurious
@@ -483,7 +538,7 @@ export class RestTransport implements Transport {
     const generation = this.generation;
 
     try {
-      return await this.client.request(authorized);
+      return await call(authorized);
     } catch (error) {
       if (this.auth?.refresh === undefined || statusOf(error) !== 401) throw error;
 
@@ -503,7 +558,7 @@ export class RestTransport implements Transport {
         }
       }
 
-      return this.client.request(await this.authorize(config, meta));
+      return call(await this.authorize(config, meta));
     }
   }
 
