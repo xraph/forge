@@ -47,18 +47,7 @@ func (t *TypesGenerator) Generate(spec *client.APISpec, config client.GeneratorC
 
 	// Generate request/response types from endpoints
 	for _, endpoint := range spec.Endpoints {
-		if endpoint.RequestBody != nil {
-			for contentType, media := range endpoint.RequestBody.Content {
-				if contentType == "application/json" && media.Schema != nil {
-					typeName := t.generateRequestTypeName(endpoint)
-					if !t.isSchemaRef(media.Schema) {
-						typeCode := t.generateType(typeName, media.Schema, spec)
-						body.WriteString(typeCode)
-						body.WriteString("\n")
-					}
-				}
-			}
-		}
+		body.WriteString(t.generateRequestBodyType(endpoint, spec))
 
 		// Ascending status code. Responses is a map, each iteration can append
 		// a whole type declaration to the emitted file, and Go randomises map
@@ -86,6 +75,12 @@ func (t *TypesGenerator) Generate(spec *client.APISpec, config client.GeneratorC
 		}
 	}
 
+	// A request stream's response is a stream of frames, so only its request
+	// body can need a type of its own.
+	for _, rs := range spec.RequestStreams {
+		body.WriteString(t.generateRequestBodyType(rs.Endpoint, spec))
+	}
+
 	bodyStr := body.String()
 	needsTime := strings.Contains(bodyStr, "time.Time")
 
@@ -102,6 +97,21 @@ func (t *TypesGenerator) Generate(spec *client.APISpec, config client.GeneratorC
 	buf.WriteString(bodyStr)
 
 	return buf.String()
+}
+
+// generateRequestBodyType declares the type of an endpoint's inline JSON
+// request body, or returns "" when it has none or the body is a $ref.
+func (t *TypesGenerator) generateRequestBodyType(endpoint client.Endpoint, spec *client.APISpec) string {
+	if endpoint.RequestBody == nil {
+		return ""
+	}
+
+	media, ok := endpoint.RequestBody.Content["application/json"]
+	if !ok || media.Schema == nil || t.isSchemaRef(media.Schema) {
+		return ""
+	}
+
+	return t.generateType(t.generateRequestTypeName(endpoint), media.Schema, spec) + "\n"
 }
 
 // generateType generates a Go type definition from a schema.
