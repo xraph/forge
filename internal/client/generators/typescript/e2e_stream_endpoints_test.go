@@ -95,14 +95,32 @@ func TestStreamEndpointIsNotBoundAsAQuery(t *testing.T) {
 		t.Fatalf("the ordinary GET lost its hook; hooks:\n%s", hooks)
 	}
 
-	for name, text := range map[string]string{"ops": ops, "hooks": hooks} {
-		if strings.Contains(text, "/logs/stream") || strings.Contains(text, "/events/stream") ||
-			strings.Contains(strings.ToLower(text), "streamadmin") {
-			t.Errorf("%s still binds a stream as a request:\n%s", name, text)
-		}
+	if strings.Contains(hooks, "/stream") || strings.Contains(strings.ToLower(hooks), "streamadmin") {
+		t.Errorf("hooks still bind a stream as a query:\n%s", hooks)
+	}
+
+	// The stream an EventSource can reach is a channel, not an operation.
+	if strings.Contains(ops, "/events/stream") || strings.Contains(ops, "streamAdminEvents") {
+		t.Errorf("ops.ts binds the EventSource stream as an operation:\n%s", ops)
+	}
+
+	// The parameterized one is a request stream: an operation, marked as one.
+	if !strings.Contains(ops, "'streamAdminInstanceLogs': {\n    method: 'GET',\n    path: '/admin/instances/{instanceId}/logs/stream',") ||
+		!strings.Contains(ops, "    stream: 'sse',\n") {
+		t.Errorf("ops.ts does not mark the parameterized stream as a request stream:\n%s", ops)
 	}
 
 	all := joinFiles(files)
+
+	rest := files["src/rest.ts"]
+	if !strings.Contains(rest,
+		"public readonly streamAdminInstanceLogs = (instanceId: string, options?: StreamOptions): AsyncIterable<SSEFrame> => {") {
+		t.Errorf("rest.ts has no stream call for the parameterized stream:\n%s", rest)
+	}
+
+	if strings.Contains(rest, "streamAdminInstanceLogs = async") {
+		t.Errorf("rest.ts binds the parameterized stream as a REST call:\n%s", rest)
+	}
 
 	if !strings.Contains(all, "StreamAdminEventsSSEClient") {
 		t.Errorf("the stream only OpenAPI describes has no SSE client; files: %v", fileNames(files))
@@ -110,15 +128,15 @@ func TestStreamEndpointIsNotBoundAsAQuery(t *testing.T) {
 
 	// The stream clients put a channel's path on the wire as written, so a
 	// client for the parameterized stream would connect to a literal
-	// `{instanceId}`. It is left out, and the generator says so.
+	// `{instanceId}`. It is a request stream instead, which substitutes it.
 	if strings.Contains(all, "StreamAdminInstanceLogsSSEClient") {
 		t.Error("a client was generated for a parameterized stream it cannot address")
 	}
 
-	if !slices.ContainsFunc(out.Warnings, func(w string) bool {
+	if slices.ContainsFunc(out.Warnings, func(w string) bool {
 		return strings.Contains(w, "GET /admin/instances/{instanceId}/logs/stream")
 	}) {
-		t.Errorf("no warning names the parameterized stream; warnings: %v", out.Warnings)
+		t.Errorf("the parameterized stream is generated now, yet a warning says it is left out: %v", out.Warnings)
 	}
 
 	// The stream client built from nothing but an operation has to compile.

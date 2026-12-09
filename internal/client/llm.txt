@@ -441,6 +441,26 @@ for event := range stream.Events() {
 }
 ```
 
+### Request Streams
+
+An SSE operation that sends a request (a POST with a body, or a GET whose path
+has parameters) can't be an EventSource channel. The IR records it in
+`APISpec.RequestStreams`, with the frames of the AsyncAPI channel at the same
+path, and each generator binds it as a call that sends the request and yields
+raw SSE frames (`event`, `id`, `data`, `retry`):
+
+- Go: `client.AgentsChatStream(ctx, id, body, WithLastEventID(id))` returns
+  `iter.Seq2[StreamFrame, error]`.
+- TypeScript: `client.agentsChatStream(id, body, { signal, lastEventId })` returns
+  `AsyncIterable<SSEFrame<Event>>`; `requestStream(ops.agentsChatStream)` streams
+  through the configured `@forge-go/client-core` transport.
+- Dart (with hooks): `RequestStreamClient(transport).agentsChatStream(args)`
+  returns `Stream<SseFrame>`.
+
+A non-2xx answer fails with the server's message and status, a 401 before the
+first frame refreshes once where the auth supports it, and nothing reconnects
+on its own: call again with the last event id to resume.
+
 ### CLI Integration
 
 ```go

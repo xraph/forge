@@ -107,11 +107,17 @@ func isEventStream(contentType string) bool {
 // stream endpoint of its kind with what the operation said about it, so the
 // client still has a way to reach it and that way is the right one.
 //
-// Unless its path has parameters. The stream clients concatenate a channel's
-// path onto the base URL as written, so a client built for
-// `/instances/{id}/logs` would connect to a literal `{id}`. That stream is
-// left out with a warning rather than generated broken; declaring it in
-// AsyncAPI is the way to a client for it.
+// An SSE operation that sends a request -- any method but GET, or a GET whose
+// path has parameters -- becomes a RequestStream instead, because an
+// EventSource can only GET a fixed URL. When AsyncAPI describes it too, the
+// request stream takes that channel's event schemas, and for a method other
+// than GET the channel itself is dropped: an EventSource client for a POST
+// route would connect with the wrong method and no body.
+//
+// A WebSocket or WebTransport stream whose path has parameters is left out
+// with a warning rather than generated broken: those clients concatenate a
+// channel's path onto the base URL as written. Declaring it in AsyncAPI is the
+// way to a client for it.
 //
 // Run by Generator.Generate, after any merge and filter, because a stream and
 // its channel can arrive from two separate documents and only the merged spec
@@ -136,6 +142,8 @@ func (s *APISpec) SeparateStreamEndpoints() {
 	}
 
 	kept := make([]Endpoint, 0, len(s.Endpoints))
+	// SSE channels a request stream replaces, by path shape.
+	replaced := map[string]bool{}
 
 	for i := range s.Endpoints {
 		ep := s.Endpoints[i]
@@ -147,13 +155,26 @@ func (s *APISpec) SeparateStreamEndpoints() {
 		}
 
 		key := ep.Stream + " " + streamPathKey(ep.Path)
+		get := strings.EqualFold(ep.Method, "GET") || ep.Method == ""
+		params := strings.Contains(streamPathKey(ep.Path), "{}")
+
+		if ep.Stream == StreamSSE && (!get || (params && !known[key])) {
+			if !get {
+				replaced[streamPathKey(ep.Path)] = true
+			}
+
+			s.addRequestStream(ep)
+
+			continue
+		}
+
 		if known[key] {
 			continue
 		}
 
 		known[key] = true
 
-		if strings.Contains(streamPathKey(ep.Path), "{}") {
+		if params {
 			s.Warnings = append(s.Warnings, fmt.Sprintf(
 				"client: %s streams (%s), so it is left out of the REST client; its path has parameters, "+
 					"which the generated stream clients do not substitute, so no stream client is generated for it either. "+
@@ -203,6 +224,44 @@ func (s *APISpec) SeparateStreamEndpoints() {
 	}
 
 	s.Endpoints = kept
+
+	if len(replaced) > 0 {
+		sses := s.SSEs[:0]
+
+		for i := range s.SSEs {
+			if !replaced[streamPathKey(s.SSEs[i].Path)] {
+				sses = append(sses, s.SSEs[i])
+			}
+		}
+
+		s.SSEs = sses
+	}
+}
+
+// addRequestStream records an SSE operation as a request stream, with the
+// frames of the AsyncAPI channel at the same path when there is one. A second
+// operation with the same method and path shape is the same stream.
+func (s *APISpec) addRequestStream(ep Endpoint) {
+	shape := streamPathKey(ep.Path)
+
+	for i := range s.RequestStreams {
+		rs := &s.RequestStreams[i]
+		if strings.EqualFold(rs.Method, ep.Method) && streamPathKey(rs.Path) == shape {
+			return
+		}
+	}
+
+	events := map[string]*Schema{}
+
+	for i := range s.SSEs {
+		if streamPathKey(s.SSEs[i].Path) == shape {
+			for name, schema := range s.SSEs[i].EventSchemas {
+				events[name] = schema
+			}
+		}
+	}
+
+	s.RequestStreams = append(s.RequestStreams, RequestStream{Endpoint: ep, EventSchemas: events})
 }
 
 // streamPathKey reduces a path to its shape, so `/logs/{id}` from OpenAPI and

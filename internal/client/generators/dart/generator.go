@@ -71,6 +71,10 @@ type emission struct {
 	paged   []paginated
 	streams []streamClient
 
+	// requestStreams are what emitRequestStreams planned, kept for the
+	// README.
+	requestStreams []requestStream
+
 	out *generators.GeneratedClient
 }
 
@@ -114,6 +118,7 @@ var emitters = []func(*emission) error{
 	emitCapabilities,
 	emitPagination,
 	emitStreaming,
+	emitRequestStreams,
 	emitTables,
 }
 
@@ -328,6 +333,30 @@ func emitStreaming(e *emission) error {
 	if len(clients) > 0 || len(features) > 0 {
 		e.out.Files["lib/src/streaming/live_socket.dart"] = renderLiveSocket(e.config)
 	}
+
+	return nil
+}
+
+// emitRequestStreams writes request_streams.dart: one call per operation
+// answered with server-sent events. The calls run on forge_client's transport,
+// so they need hooks; they do not follow the streaming flag, because they are
+// operations of the REST document rather than channel clients.
+func emitRequestStreams(e *emission) error {
+	if len(e.spec.RequestStreams) == 0 {
+		return nil
+	}
+
+	if !e.hooks {
+		e.warn("request streams are generated only with --hooks: they run on forge_client's RestTransport, and a package without hooks depends on package:http alone")
+
+		return nil
+	}
+
+	streams, warnings := planRequestStreams(e.spec, e.config, e.reg, e.naming)
+	e.requestStreams = streams
+	e.warn(warnings...)
+
+	e.out.Files["lib/src/request_streams.dart"] = renderRequestStreams(streams, e.reg, e.naming)
 
 	return nil
 }

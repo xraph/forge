@@ -10,10 +10,14 @@ type APISpec struct {
 	WebSockets    []WebSocketEndpoint
 	SSEs          []SSEEndpoint
 	WebTransports []WebTransportEndpoint
-	Schemas       map[string]*Schema
-	Entities      map[string]*EntityRef
-	Security      []SecurityScheme
-	Tags          []Tag
+	// RequestStreams are operations answered as server-sent events that an
+	// EventSource cannot reach: a POST or other method with a request, or a
+	// GET whose path has parameters. See RequestStream.
+	RequestStreams []RequestStream
+	Schemas        map[string]*Schema
+	Entities       map[string]*EntityRef
+	Security       []SecurityScheme
+	Tags           []Tag
 
 	// RoutingTypes holds the named types that are NOT entities but sit on a
 	// path to one: a paginated envelope (`PageOrder{items: []Order}`), or an
@@ -414,6 +418,26 @@ type SSEEndpoint struct {
 
 	// Cache metadata
 	StreamBindings []StreamBinding
+}
+
+// RequestStream is an operation whose answer is a stream of server-sent
+// events: the client sends a request (method, path parameters, query, body)
+// the way it sends any operation, and reads the response body as SSE frames.
+//
+// It exists because an EventSource can only GET a fixed URL. An agent chat
+// that POSTs a message and streams the reply, or a log tail at
+// `/instances/{id}/logs`, is neither a REST call (its body never finishes)
+// nor an EventSource channel (it carries a request). Generators bind it as a
+// call that returns the stream's frames.
+type RequestStream struct {
+	// Endpoint is the operation as OpenAPI describes it. Stream is always
+	// StreamSSE.
+	Endpoint
+
+	// EventSchemas are the frames the stream carries (event name -> schema),
+	// from the AsyncAPI channel at the same path when one describes it. Empty,
+	// never nil, when nothing does.
+	EventSchemas map[string]*Schema
 }
 
 // WebTransportEndpoint represents a WebTransport endpoint.

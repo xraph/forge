@@ -176,6 +176,16 @@ func (g *Generator) Generate(ctx context.Context, specIface generators.APISpec, 
 		genClient.Files["rest.go"] = restCode
 	}
 
+	// Generate request streams: operations answered as server-sent events.
+	// They are emitted whatever IncludeStreaming says, because
+	// SeparateStreamEndpoints has already taken them out of the REST list and
+	// leaving them out here would drop the operation from the client.
+	if len(spec.RequestStreams) > 0 {
+		streamCode, streamWarnings := NewRequestStreamGenerator().Generate(spec, config)
+		genClient.Files["request_streams.go"] = streamCode
+		genClient.Warnings = append(genClient.Warnings, streamWarnings...)
+	}
+
 	// Generate pagination helpers if enabled
 	if config.Pagination && len(spec.Endpoints) > 0 {
 		paginationGen := NewPaginationGenerator()

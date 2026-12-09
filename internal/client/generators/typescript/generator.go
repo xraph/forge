@@ -234,7 +234,7 @@ func opsManifestEnabled(spec *client.APISpec, config client.GeneratorConfig) boo
 		return false
 	}
 
-	return len(spec.Endpoints) > 0 || len(spec.WebSockets) > 0 || len(spec.SSEs) > 0
+	return len(spec.Endpoints) > 0 || len(spec.RequestStreams) > 0 || len(spec.WebSockets) > 0 || len(spec.SSEs) > 0
 }
 
 // Generate generates the TypeScript client.
@@ -285,8 +285,10 @@ func (g *Generator) Generate(ctx context.Context, specIface generators.APISpec, 
 		genClient.Files["tsconfig.json"] = tsconfigJSON
 	}
 
-	// Determine if we're in AsyncAPI-only mode (streaming only, no REST endpoints)
-	isAsyncAPIOnly := config.HasAnyStreamingFeature() && len(spec.Endpoints) == 0
+	// Determine if we're in AsyncAPI-only mode (streaming only, no REST
+	// endpoints). A request stream is sent like a REST call, through the same
+	// HTTP client, so a client that has one is not in that mode.
+	isAsyncAPIOnly := config.HasAnyStreamingFeature() && len(spec.Endpoints) == 0 && len(spec.RequestStreams) == 0
 
 	// Generate REST client files (unless AsyncAPI-only mode)
 	if !isAsyncAPIOnly {
@@ -304,12 +306,19 @@ func (g *Generator) Generate(ctx context.Context, specIface generators.APISpec, 
 		clientCode := g.generateClient(spec, config)
 		genClient.Files["src/client.ts"] = clientCode
 
-		// Generate REST methods
-		if len(spec.Endpoints) > 0 {
+		// Generate REST methods, and the request stream methods beside them
+		if len(spec.Endpoints) > 0 || len(spec.RequestStreams) > 0 {
 			restGen := NewRESTGenerator()
 			restCode, restWarnings := restGen.Generate(spec, config)
 			genClient.Files["src/rest.ts"] = restCode
 			genClient.Warnings = append(genClient.Warnings, restWarnings...)
+		}
+
+		// The parser and reader the request stream methods yield frames
+		// through. Only when there is one, so every other client is generated
+		// exactly as before.
+		if len(spec.RequestStreams) > 0 {
+			genClient.Files["src/request-stream.ts"] = requestStreamRuntime
 		}
 
 		// Generate pagination helpers if enabled
@@ -1523,7 +1532,15 @@ func (g *Generator) generateClient(spec *client.APISpec, config client.Generator
 		buf.WriteString("import type { ClientConfig } from './types';\n")
 	}
 
-	buf.WriteString("import { createError } from './errors';\n\n")
+	buf.WriteString("import { createError } from './errors';\n")
+
+	streams := len(spec.RequestStreams) > 0
+	if streams {
+		buf.WriteString("import { openSSE } from './request-stream';\n")
+		buf.WriteString("import type { SSEFrame, StreamOptions } from './request-stream';\n")
+	}
+
+	buf.WriteString("\n")
 
 	fmt.Fprintf(&buf, "export class %s {\n", config.APIName)
 	buf.WriteString("  protected httpClient: HTTPClient;\n")
@@ -1573,6 +1590,42 @@ func (g *Generator) generateClient(spec *client.APISpec, config client.Generator
 	buf.WriteString("      throw error;\n")
 	buf.WriteString("    }\n")
 	buf.WriteString("  }\n")
+
+	if streams {
+		buf.WriteString(`
+  // Send a request stream and yield its server-sent events, raw. The request
+  // goes out like any other (URL, auth headers, body codec, interceptors),
+  // asking for text/event-stream and resuming after lastEventId when given.
+  // A non-2xx fails before the first frame with the same typed error a REST
+  // call gets. Aborting options.signal ends the iteration and releases the
+  // body, as does leaving the loop early. There is no automatic reconnect.
+  protected streamRequest<E extends string = string>(
+    config: RequestConfig,
+    options?: StreamOptions,
+  ): AsyncIterable<SSEFrame<E>> {
+    const headers: Record<string, string> = {
+      ...config.headers,
+      ...options?.headers,
+      Accept: 'text/event-stream',
+    };
+    if (options?.lastEventId !== undefined) {
+      headers['Last-Event-ID'] = options.lastEventId;
+    }
+    const open = async (): Promise<Response> => {
+      try {
+        return await this.httpClient.stream({ ...config, headers });
+      } catch (error: any) {
+        if (error.statusCode) {
+          throw createError(error.statusCode, error.message, error.code, error.details);
+        }
+        throw error;
+      }
+    };
+    return openSSE<E>(open, config.signal);
+  }
+`)
+	}
+
 	buf.WriteString("}\n")
 
 	return buf.String()
@@ -1583,7 +1636,7 @@ func (g *Generator) generateIndex(spec *client.APISpec, config client.GeneratorC
 	var buf strings.Builder
 
 	// Determine if we're in AsyncAPI-only mode
-	isAsyncAPIOnly := config.HasAnyStreamingFeature() && len(spec.Endpoints) == 0
+	isAsyncAPIOnly := config.HasAnyStreamingFeature() && len(spec.Endpoints) == 0 && len(spec.RequestStreams) == 0
 
 	// Export base modules (skip REST-related in AsyncAPI-only mode)
 	if !isAsyncAPIOnly {
@@ -1627,8 +1680,12 @@ func (g *Generator) generateIndex(spec *client.APISpec, config client.GeneratorC
 		buf.WriteString("export * from './client';\n\n")
 
 		// Export generated clients
-		if len(spec.Endpoints) > 0 {
+		if len(spec.Endpoints) > 0 || len(spec.RequestStreams) > 0 {
 			buf.WriteString("export * from './rest';\n")
+		}
+
+		if len(spec.RequestStreams) > 0 {
+			buf.WriteString("export * from './request-stream';\n")
 		}
 
 		// Export pagination helpers

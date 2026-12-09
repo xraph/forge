@@ -30,7 +30,7 @@ var errorClasses = []errorClass{
 // declares outside its models.
 var generatedTypeNames = []string{
 	"ApiError", "UnexpectedStatus", "RestClient", "CredentialsProvider", "RestClientPagination",
-	"Page", "PageParams", "Scope", "Role", "Permission", "OperationName",
+	"Page", "PageParams", "Scope", "Role", "Permission", "OperationName", "RequestStreamClient",
 	"Int64", "Json", "Value", "Unchanged", "Assign", "WireCodec",
 	"RoomClient", "RoomMessage", "RoomEvent", "RoomMessageReceived", "RoomMemberJoined",
 	"RoomMemberLeft", "RoomFailure", "PresenceClient", "UserPresence", "TypingClient",
@@ -69,7 +69,7 @@ var forgeClientTypeNames = []string{
 	"OverlayEntry", "OverlayHost", "OverlayLayer", "QueryEntry", "QueryInvalidated", "QueryPlaced",
 	"QuerySpec", "QueryTransition", "ReceiveOnlyConnection", "ResolvedPatches", "SettleResult",
 	"SocketSnapshot", "StagedWrite", "SubscribeOptions", "SyncStatusChanged", "Unmount",
-	"SseEvent", "SseParser",
+	"SseEvent", "SseParser", "SseFrame", "SseFrameParser", "RequestStreamTransport",
 }
 
 // dartCoreTypeNames are dart:core and dart:async types the generated code

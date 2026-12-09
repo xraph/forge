@@ -8,12 +8,27 @@ import 'package:meta/meta.dart';
 
 import 'operation.dart';
 import 'ref.dart';
+import 'sse.dart';
 
 /// What the cache needs of a wire protocol: run this operation and give back
 /// the decoded, client-shaped response.
 abstract interface class Transport {
   /// Runs [request]. Returns the client-shaped response.
   Future<Object?> execute(TransportRequest request);
+}
+
+/// A transport that can also run an operation whose answer is a stream of
+/// server-sent events: a request stream, such as an agent chat that POSTs a
+/// message and streams the reply.
+abstract interface class RequestStreamTransport {
+  /// Sends [request] the way [Transport.execute] sends any operation and
+  /// yields its response body's server-sent events as raw [SseFrame]s.
+  ///
+  /// [lastEventId], when given, goes out as `Last-Event-ID`, so a caller
+  /// resumes by calling again with the last id it saw. Nothing reconnects by
+  /// itself. Cancelling the subscription, or completing
+  /// [TransportRequest.cancel], aborts the request and ends the stream.
+  Stream<SseFrame> stream(TransportRequest request, {String? lastEventId});
 }
 
 /// One operation invocation, as the query cache hands it to a transport.
@@ -199,8 +214,14 @@ int? statusOf(Object error) => error is HttpStatusError ? error.status : null;
 /// A non-2xx answer. The generated package maps it to its sealed `ApiError`
 /// hierarchy at the `RestClient` boundary.
 final class HttpStatusError implements Exception {
-  /// Creates an error.
-  const HttpStatusError(this.status, this.body, {this.headers = const {}});
+  /// Creates an error. [message] is what [HttpStatusError.message] falls
+  /// back to when the body carries none.
+  const HttpStatusError(
+    this.status,
+    this.body, {
+    this.headers = const {},
+    this._message,
+  });
 
   /// The HTTP status.
   final int status;
@@ -211,8 +232,22 @@ final class HttpStatusError implements Exception {
   /// The response headers.
   final Map<String, String> headers;
 
+  final String? _message;
+
+  /// The server's message: the body's JSON `message`, else its JSON `error`,
+  /// else the body text, else the message the error was created with.
+  String? get message => switch (body) {
+    {'message': final String text} when text.isNotEmpty => text,
+    {'error': final String text} when text.isNotEmpty => text,
+    final String text when text.isNotEmpty => text,
+    _ => _message,
+  };
+
   @override
-  String toString() => 'HTTP $status';
+  String toString() => switch (message) {
+    final text? => 'HTTP $status: $text',
+    null => 'HTTP $status',
+  };
 }
 
 /// A path placeholder had no usable argument, so no request was sent.
@@ -479,7 +514,10 @@ typedef RequestObserver = void Function(RequestEvent event);
 /// Refreshes a credential once per 401 stampede rather than once per request.
 /// Applies the operation's wire codecs: the request body is encoded and the
 /// response decoded, so the cache sees client-shaped values.
-final class RestTransport implements Transport {
+///
+/// It also runs request streams ([stream]), with the same base URL, headers,
+/// credentials, refresh and body encoding.
+final class RestTransport implements Transport, RequestStreamTransport {
   /// Creates a transport.
   ///
   /// [random] is the jitter source in `[0, 1)`; tests pin it. [clock] stamps
@@ -600,6 +638,250 @@ final class RestTransport implements Transport {
       }
     }
   }
+
+  /// Sends [request] and reads its response body as server-sent events.
+  ///
+  /// The request goes out like [execute]'s: the same URL building, headers,
+  /// credentials and body encoding, plus `Accept: text/event-stream` and
+  /// `Last-Event-ID` when [lastEventId] is given. It is sent once, never
+  /// retried, whatever the method: a stream is not idempotent. A 401 before
+  /// the stream opens refreshes the credential once and retries once, as
+  /// [execute] does; nothing is retried after the stream has opened.
+  ///
+  /// A non-2xx response is an [HttpStatusError] whose [HttpStatusError.message]
+  /// is the server's, or `<METHOD> <path>: <status>` when it sent none. A 2xx
+  /// that is not `text/event-stream` is a [FormatException]. Either is the
+  /// stream's one error, and the stream ends after it.
+  ///
+  /// The timeout bounds waiting for the response, not the stream after it.
+  /// Cancelling the subscription aborts the request and releases the body;
+  /// completing [TransportRequest.cancel] does the same and ends the stream
+  /// without an error.
+  @override
+  Stream<SseFrame> stream(TransportRequest request, {String? lastEventId}) {
+    final abort = Completer<void>();
+    StreamSubscription<SseFrame>? frames;
+    late final StreamController<SseFrame> controller;
+    var ended = false;
+
+    void stop() {
+      if (!abort.isCompleted) abort.complete();
+    }
+
+    Future<void> finish() async {
+      if (ended) return;
+
+      ended = true;
+      stop();
+      await frames?.cancel();
+      await controller.close();
+    }
+
+    Future<void> open() async {
+      unawaited(request.cancel?.then((_) => finish()));
+
+      final report = _observer == null && debugObserver == null
+          ? null
+          : RequestReport(
+              id: ++_requests,
+              meta: request.meta,
+              args: request.args,
+            );
+
+      _emit(report, (at) => RequestStarted(report!, at, limit: 1));
+
+      try {
+        final response = await _openStream(request, lastEventId, abort, report);
+
+        if (response == null || ended) {
+          if (response != null) _release(Future.value(response));
+
+          return;
+        }
+
+        _emit(report, (at) => RequestSettled(report!, at, ok: true));
+
+        final listening = decodeSseFrames(response.stream).listen(
+          controller.add,
+          onError: controller.addError,
+          onDone: () {
+            ended = true;
+            unawaited(controller.close());
+          },
+        );
+
+        frames = listening;
+
+        if (controller.isPaused) listening.pause();
+      } on Object catch (error, stack) {
+        _emit(
+          report,
+          (at) =>
+              RequestSettled(report!, at, ok: false, status: statusOf(error)),
+        );
+
+        if (ended) return;
+
+        ended = true;
+        controller.addError(error, stack);
+        await controller.close();
+      }
+    }
+
+    controller = StreamController<SseFrame>(
+      onListen: () => unawaited(open()),
+      onPause: () => frames?.pause(),
+      onResume: () => frames?.resume(),
+      onCancel: () {
+        ended = true;
+        stop();
+
+        return frames?.cancel();
+      },
+    );
+
+    return controller.stream;
+  }
+
+  /// Opens a request stream: the response once its status and content type
+  /// say it is one, or null when [abort] fired first. Throws the response's
+  /// [HttpStatusError] or a [FormatException] for anything else.
+  Future<http.StreamedResponse?> _openStream(
+    TransportRequest request,
+    String? lastEventId,
+    Completer<void> abort,
+    RequestReport? report,
+  ) async {
+    final meta = request.meta;
+    final method = meta.method.toUpperCase();
+    final operation = '$method ${meta.path}';
+    final url = Uri.parse(
+      _base + operationUrl(meta.path, request.args, operation),
+    );
+
+    for (var attempt = 0; ; attempt++) {
+      _emit(report, (at) => RequestAttempt(report!, at, attempt: attempt));
+
+      final credentials = await _auth?.credentials(meta);
+      if (abort.isCompleted) return null;
+      final generation = _generation;
+
+      final response = await _sendStream(
+        method,
+        url,
+        request,
+        credentials,
+        lastEventId,
+        abort,
+      );
+
+      if (response == null) return null;
+
+      final onResponse = request.onResponse;
+      if (onResponse != null) {
+        try {
+          onResponse(response.statusCode, response.headers);
+        } on Object {
+          // A reader of headers; it must never fail the request it reads.
+        }
+      }
+
+      final status = response.statusCode;
+
+      if (status >= 200 && status < 300) {
+        final type = _essence(response.headers['content-type']);
+
+        if (type == 'text/event-stream') return response;
+
+        _release(Future.value(response));
+
+        throw FormatException(
+          '$operation answered ${type.isEmpty ? 'with no content type' : type}, '
+          'not text/event-stream',
+        );
+      }
+
+      final reply = await http.Response.fromStream(response);
+      final error = HttpStatusError(
+        status,
+        _decodeErrorBody(reply),
+        headers: reply.headers,
+        message: '$operation: $status',
+      );
+
+      if (attempt > 0 || status != 401 || !_canRefresh) throw error;
+
+      // Behind the current reading: someone else's refresh already landed.
+      if (generation == _generation) {
+        try {
+          await _refresh(report);
+          _emit(report, (at) => RequestRefreshed(report!, at, ok: true));
+        } on Object {
+          _emit(report, (at) => RequestRefreshed(report!, at, ok: false));
+
+          // The 401 stands; the refresh's own error answers a question the
+          // caller did not ask.
+          throw error;
+        }
+      }
+
+      if (abort.isCompleted) return null;
+    }
+  }
+
+  /// Sends one request stream attempt and waits for its response headers,
+  /// within the timeout. Null when [abort] fired first; the response, if one
+  /// still arrives, is released.
+  Future<http.StreamedResponse?> _sendStream(
+    String method,
+    Uri url,
+    TransportRequest request,
+    Map<String, String>? credentials,
+    String? lastEventId,
+    Completer<void> abort,
+  ) async {
+    final outgoing =
+        http.AbortableRequest(method, url, abortTrigger: abort.future)
+          ..headers.addAll(_headers)
+          ..headers.addAll(request.args.headers)
+          ..headers.addAll(request.headers);
+
+    if (credentials != null) outgoing.headers.addAll(credentials);
+
+    outgoing.headers['accept'] = 'text/event-stream';
+    if (lastEventId != null) outgoing.headers['last-event-id'] = lastEventId;
+
+    final body = request.args.body;
+
+    if (body != null) _writeBody(outgoing, request.meta, body);
+
+    final sending = _client.send(outgoing);
+    final timeout = _timeout;
+
+    try {
+      final response = await Future.any<http.StreamedResponse?>([
+        if (timeout == null) sending else sending.timeout(timeout),
+        abort.future.then((_) => null),
+      ]);
+
+      if (response == null) _release(sending);
+
+      return response;
+    } on TimeoutException {
+      if (!abort.isCompleted) abort.complete();
+      _release(sending);
+
+      rethrow;
+    }
+  }
+
+  /// Lets go of a response body nobody will read, once it arrives.
+  static void _release(Future<http.StreamedResponse> response) => unawaited(
+    response.then(
+      (reply) => reply.stream.listen(null).cancel(),
+      onError: (Object _) {},
+    ),
+  );
 
   void _emit(RequestReport? report, RequestEvent Function(int at) build) {
     final observer = _observer;
