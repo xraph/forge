@@ -65,7 +65,7 @@ func (g *OpsManifestGenerator) Generate(spec *client.APISpec, config client.Gene
 		}
 	}
 
-	buf.WriteString(g.generateMeta(needsCodecs, anyIdempotent(spec), len(spec.RequestStreams) > 0))
+	buf.WriteString(g.generateMeta(needsCodecs, anyIdempotent(spec), len(spec.RequestStreams) > 0, anyBinaryResponse(spec)))
 	buf.WriteString("\n")
 
 	rows := entityRows(spec, config)
@@ -217,7 +217,7 @@ func (g *OpsManifestGenerator) GenerateModules(
 // per-operation modules do not get a copy: they import the type from './ops'
 // with `import type`, which every bundler erases, so naming it costs them
 // nothing and there is one declaration rather than two that could drift.
-func (g *OpsManifestGenerator) generateMeta(needsCodecs, idempotent, streams bool) string {
+func (g *OpsManifestGenerator) generateMeta(needsCodecs, idempotent, streams, binary bool) string {
 	var buf strings.Builder
 
 	buf.WriteString(`/**
@@ -293,6 +293,20 @@ export interface OperationMeta {
    * outbox may replay this write after an uncertain outcome.
    */
   readonly idempotent?: boolean;
+`)
+	}
+
+	// Declared only when an operation carries it, like idempotent.
+	if binary {
+		buf.WriteString(`  /**
+   * Media type essences this operation declares as file downloads (a binary
+   * string schema) although the content-type rule would read them as JSON or
+   * text: an XLIFF or CSV export. A caller holding only this manifest passes it
+   * to HTTPClient#request as RequestConfig.binaryResponseTypes, which then
+   * returns such a response as a Blob, as the typed method does. Absent on
+   * every other operation.
+   */
+  readonly binaryResponseTypes?: readonly string[];
 `)
 	}
 
@@ -630,6 +644,15 @@ func writeOperationFields(
 	known map[string]bool, needsCodecs bool, indent string, codecRef func(string) string,
 ) {
 	writeOperationRow(buf, operationRow(ep, spec, config, known, needsCodecs), indent, codecRef)
+
+	// The same list the typed method puts on its RequestConfig, for a generic
+	// caller that builds the config from this manifest. (client-core's
+	// RestTransport does not forward it yet; its size budget has no room.)
+	// Dropped when empty, like idempotent. Not part of TableOp: the parity tables describe the cache
+	// contract, and this is a decoding hint only the TypeScript runtime reads.
+	if binary := binaryResponseMediaTypes(ep, spec); len(binary) > 0 {
+		fmt.Fprintf(buf, "%sbinaryResponseTypes: %s,\n", indent, tsStringArray(binary))
+	}
 }
 
 // writeOperationRow renders a resolved row, one field per line. Shared by REST

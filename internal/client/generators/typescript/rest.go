@@ -492,6 +492,14 @@ func (r *RESTGenerator) generateMethodBody(buf *strings.Builder, endpoint *clien
 		fmt.Fprintf(buf, "%s  allowEmptyBody: true,\n", indentStr)
 	}
 
+	// The file downloads this endpoint declares under a JSON or text media
+	// type (binaryResponseMediaTypes), so executeRequest returns them as the
+	// Blob the return type promises instead of parsing or decoding them. Only
+	// set when there is one, like allowEmptyBody.
+	if binary := binaryResponseMediaTypes(endpoint, spec); len(binary) > 0 {
+		fmt.Fprintf(buf, "%s  binaryResponseTypes: %s,\n", indentStr, tsStringArray(binary))
+	}
+
 	// Only set when every JSON 2xx response in the union agrees on a single
 	// named component schema (or array of one) -- see responseCodecRef's doc
 	// comment for why an inline schema, or two DIFFERENT named schemas across
@@ -1047,16 +1055,16 @@ func (r *RESTGenerator) generateReturnType(endpoint client.Endpoint, spec *clien
 	hasVoid := false
 
 	for _, code := range codes {
-		t := r.responseBodyType(endpoint.Responses[code], spec)
+		for _, t := range r.responseBodyTypes(endpoint.Responses[code], spec) {
+			if t == "void" {
+				hasVoid = true
+			}
 
-		if t == "void" {
-			hasVoid = true
-		}
+			if !seen[t] {
+				seen[t] = true
 
-		if !seen[t] {
-			seen[t] = true
-
-			types = append(types, t)
+				types = append(types, t)
+			}
 		}
 	}
 
@@ -1101,6 +1109,120 @@ func (r *RESTGenerator) responseBodyType(resp *client.Response, spec *client.API
 	}
 
 	return "Blob"
+}
+
+// responseBodyTypes is responseBodyType for a response that may declare file
+// downloads under media types the content-type rule would otherwise read as
+// JSON or text (binaryResponseKeys). Those entries resolve to the Blob
+// executeRequest returns for them, beside whatever the remaining entries
+// resolve to as before. A response that declares none has exactly the one
+// member responseBodyType gives it, so its method is generated as it always
+// was.
+func (r *RESTGenerator) responseBodyTypes(resp *client.Response, spec *client.APISpec) []string {
+	keys := binaryResponseKeys(resp, spec)
+	if len(keys) == 0 {
+		return []string{r.responseBodyType(resp, spec)}
+	}
+
+	rest := &client.Response{Content: make(map[string]*client.MediaType, len(resp.Content))}
+	for contentType, media := range resp.Content {
+		if !slices.Contains(keys, contentType) {
+			rest.Content[contentType] = media
+		}
+	}
+
+	if len(rest.Content) == 0 {
+		return []string{"Blob"}
+	}
+
+	if t := r.responseBodyType(rest, spec); t != "Blob" {
+		return []string{t, "Blob"}
+	}
+
+	return []string{"Blob"}
+}
+
+// binaryResponseKeys returns, sorted, the content-type keys of one response
+// that declare a file download (isBinarySchema) under a media type fetch.ts's
+// content-type rule would otherwise decode: JSON (isJSONMediaType) or text
+// (isTextMediaType). An XLIFF or CSV export is the case this exists for. A
+// download under an opaque type is not listed, since the rule already returns
+// it as a Blob.
+func binaryResponseKeys(resp *client.Response, spec *client.APISpec) []string {
+	if resp == nil {
+		return nil
+	}
+
+	var keys []string
+
+	for _, contentType := range sortedKeys(resp.Content) {
+		media := resp.Content[contentType]
+		if media == nil || !isBinarySchema(media.Schema, spec) {
+			continue
+		}
+
+		if isJSONMediaType(contentType) || isTextMediaType(contentType) {
+			keys = append(keys, contentType)
+		}
+	}
+
+	return keys
+}
+
+// binaryResponseMediaTypes is binaryResponseKeys across every 2xx response of
+// an endpoint, as sorted, deduplicated media type essences: what the generated
+// method and the operation manifest hand executeRequest as
+// RequestConfig.binaryResponseTypes. executeRequest compares the essence of
+// the response's Content-Type against it and returns the body as the Blob it
+// read, before the JSON and text branches. Empty, and so never emitted, for an
+// endpoint that declares no such download; every such client is generated
+// byte for byte as it was before the field existed.
+func binaryResponseMediaTypes(endpoint *client.Endpoint, spec *client.APISpec) []string {
+	seen := map[string]bool{}
+
+	for code, resp := range endpoint.Responses {
+		if code < 200 || code >= 300 {
+			continue
+		}
+
+		for _, contentType := range binaryResponseKeys(resp, spec) {
+			seen[mediaEssence(contentType)] = true
+		}
+	}
+
+	return sortedKeys(seen)
+}
+
+// anyBinaryResponse reports whether any operation declares a download
+// binaryResponseMediaTypes lists, which is the only case fetch.ts and
+// OperationMeta declare binaryResponseTypes.
+func anyBinaryResponse(spec *client.APISpec) bool {
+	for i := range spec.Endpoints {
+		if len(binaryResponseMediaTypes(&spec.Endpoints[i], spec)) > 0 {
+			return true
+		}
+	}
+
+	return false
+}
+
+// isBinarySchema reports whether a schema is a binary string: format binary,
+// with type string or no type, directly or through component references.
+// OpenAPI 3.1's contentMediaType and contentEncoding would say the same, but
+// the IR does not carry them.
+func isBinarySchema(schema *client.Schema, spec *client.APISpec) bool {
+	seen := map[string]bool{}
+
+	for schema != nil && schema.Ref != "" {
+		if seen[schema.Ref] || spec == nil {
+			return false
+		}
+
+		seen[schema.Ref] = true
+		schema = spec.ResolveSchemaRef(schema.Ref)
+	}
+
+	return schema != nil && schema.Format == "binary" && (schema.Type == "" || schema.Type == "string")
 }
 
 // generatePathExpression generates the path expression with parameters.
