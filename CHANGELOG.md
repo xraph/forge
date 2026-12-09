@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.15.3](https://github.com/xraph/forge/compare/v1.15.2...v1.15.3) (2026-12-09)
+
+
+### Features
+
+* **client:** per-media-type response schemas, and file downloads returned as Blobs (#139) ([248c5fbf](https://github.com/xraph/forge/commit/248c5fbf))
+
+
+### Maintenance
+
+* **changelog:** update CHANGELOG.md for v1.15.2 ([ddae4504](https://github.com/xraph/forge/commit/ddae4504))
+
 ## [1.15.2](https://github.com/xraph/forge/compare/v1.15.1...v1.15.2) (2026-12-09)
 
 
