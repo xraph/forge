@@ -1,6 +1,7 @@
 package client
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -176,7 +177,7 @@ func TestSeparateStreamEndpointsKeepsRequestStreams(t *testing.T) {
 	}
 
 	chat := spec.RequestStreams[0]
-	if chat.Method != "POST" || chat.OperationID != "agentsChatStream" || chat.RequestBody != body ||
+	if chat.Method != http.MethodPost || chat.OperationID != "agentsChatStream" || chat.RequestBody != body ||
 		len(chat.PathParams) != 1 || len(chat.Security) != 1 {
 		t.Errorf("chat stream = %+v, want the operation's method, id, body, path params and security", chat.Endpoint)
 	}
