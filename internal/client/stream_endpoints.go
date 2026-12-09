@@ -2,6 +2,7 @@ package client
 
 import (
 	"fmt"
+	"maps"
 	"mime"
 	"strings"
 )
@@ -255,9 +256,7 @@ func (s *APISpec) addRequestStream(ep Endpoint) {
 
 	for i := range s.SSEs {
 		if streamPathKey(s.SSEs[i].Path) == shape {
-			for name, schema := range s.SSEs[i].EventSchemas {
-				events[name] = schema
-			}
+			maps.Copy(events, s.SSEs[i].EventSchemas)
 		}
 	}
 
