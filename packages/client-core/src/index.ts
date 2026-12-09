@@ -208,6 +208,15 @@ export type {
 } from './live.js';
 export { forgeStreamingDecoder } from './streaming.js';
 export type { ForgeStreamingDecoderOptions } from './streaming.js';
+export { readSSE, SSEParser } from './sse.js';
+export type { SSEFrame } from './sse.js';
+export { requestStream, RequestStreamError, streamRequest } from './request-stream.js';
+export type {
+  DispatchingTransport,
+  RequestStreamBinding,
+  RequestStreamOptions,
+  StreamRequest,
+} from './request-stream.js';
 export { configureClient, getClient, mutation, query, setClient } from './client.js';
 export type {
   MutationBinding,

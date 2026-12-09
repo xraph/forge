@@ -256,15 +256,16 @@ For a Forge server, channels reach the specification through `forge.WithWebSocke
 
 ### Streams in an OpenAPI document
 
-A route registered with `SSE`, `EventStream`, `WebSocket` or `WebTransport` also appears in `openapi.json`, because it is still a `GET`. Forge marks it there with `x-forge-protocol: sse` (or `websocket`, `webtransport`), declares an SSE route's response as `text/event-stream`, and declares a WebSocket route's response as `101 Switching Protocols`. A stream is therefore never generated as a REST call: you get no `query(...)` binding and no method in `rest.ts`.
+A route registered with `SSE`, `EventStream`, `WebSocket` or `WebTransport` also appears in `openapi.json`. Forge marks it there with `x-forge-protocol: sse` (or `websocket`, `webtransport`), declares an SSE route's response as `text/event-stream`, and declares a WebSocket route's response as `101 Switching Protocols`. A stream is therefore never generated as a REST call: you get no `query(...)` or `mutation(...)` binding for it.
 
 The generator also recognizes a stream in a document Forge did not write, such as one from a gateway. An operation counts as a stream when every 2xx response it declares is `text/event-stream`, or when its only success response is `101`.
 
 What happens to it depends on what else describes it:
 
-- **AsyncAPI describes the same path.** The channel is the stream's one description, with its event schemas and stream bindings, and the OpenAPI operation is dropped.
+- **It is an SSE operation that sends a request: any method but `GET`, or a `GET` whose path has parameters and no AsyncAPI channel.** It becomes a [request stream](#request-streams): a method in `rest.ts` that sends the operation and yields its frames. When AsyncAPI describes the same path, its event schemas type the frames, and for a method other than `GET` the channel is not also generated as an EventSource client, because an EventSource cannot send a `POST`.
+- **AsyncAPI describes the same path, and it is a `GET`.** The channel is the stream's one description, with its event schemas and stream bindings, and the OpenAPI operation is dropped.
 - **Only OpenAPI describes it, and the path has no parameters.** It becomes a stream client of its kind with untyped events, built from the operation's path, summary, tags and security.
-- **Only OpenAPI describes it, and the path has parameters.** It is left out, and `forge client generate` prints a warning naming it. The generated stream clients do not yet substitute path parameters, so a client for `/instances/{id}/logs/stream` would connect to a literal `{id}`. Declare the route's messages with `WithSSEMessages` and generate from the AsyncAPI document as well.
+- **Only OpenAPI describes a WebSocket or WebTransport route whose path has parameters.** It is left out, and `forge client generate` prints a warning naming it. Those clients do not substitute path parameters, so a client for `/rooms/{id}/socket` would connect to a literal `{id}`. Declare the route's messages in AsyncAPI and generate from that document as well.
 
 <Callout type="info">
 Forge emits REST operations to `openapi.json` and stream bindings to `asyncapi.json`, so pass both to get both:
@@ -275,6 +276,63 @@ forge client generate --from-spec openapi.json --from-spec asyncapi.json
 
 One document on its own still works and still gives you what it describes. Generate from `openapi.json` alone and the `streams` table is empty, which means `{ live: true }` has nothing to subscribe to. See [the CLI reference](/docs/web-client/cli) for the config-file form.
 </Callout>
+
+## Request streams
+
+A request stream is an operation whose answer is a stream of server-sent events: an agent chat that `POST`s a message and streams the reply, or a log tail at `/instances/{id}/logs`. It is sent the way any REST call is, with its path parameters, query, JSON body and body codec, and its response body is read as SSE.
+
+Each one is a method on `RESTClient`, named from its `operationId` like every other method, that returns an `AsyncIterable` of frames:
+
+```ts
+import { RESTClient } from './generated/rest';
+import type { AgentsChatStreamEvent, AgentsChatStreamEventPayloads } from './generated/rest';
+
+const client = new RESTClient({ baseURL: 'https://api.example.com', auth: { bearerToken } });
+const controller = new AbortController();
+
+for await (const frame of client.agentsChatStream(agentId, { message: 'Hi' }, { signal: controller.signal })) {
+  if (frame.event === 'content_delta') {
+    const delta: AgentsChatStreamEventPayloads['content_delta'] = JSON.parse(frame.data);
+    render(delta.content);
+  }
+}
+```
+
+The generated surface:
+
+- **The method.** Path parameters, then the body, then optional query and header parameters, as for a REST method, and last `options?: StreamOptions` with `signal`, `lastEventId` and `headers`. It returns `AsyncIterable<SSEFrame<E>>`.
+- **`SSEFrame`**, from `src/request-stream.ts`: `{ event?, id?, data, retry? }`. `data` is the raw text the server sent, never JSON-decoded, because not every frame of a stream is JSON. `event` is absent when the frame named none.
+- **`<Operation>Event`**, a union of the event names the AsyncAPI channel declares, when one does. `frame.event` is typed as that union, and still accepts any other string, since a server may send events its document did not list.
+- **`<Operation>EventPayloads`**, a map from each event name to its payload type, for the events whose schema is named. Parse `data` to read one.
+- **A row in `ops.ts`** with `stream: 'sse'` and `events`, and a module under `src/ops/`. There is no hook for it.
+
+What the call does:
+
+- It sends `Accept: text/event-stream`, plus `Last-Event-ID` when you pass `lastEventId`, and the same auth headers, interceptors and codecs a REST call gets.
+- A non-2xx fails before the first frame with the same typed error a REST call throws, carrying the status and the server's message: the JSON `message`, else the JSON `error`, else the body text, else `<METHOD> <path>: <status>`. A 2xx that is not `text/event-stream` fails too.
+- It is never retried, because it may be a `POST` the server has already acted on. The client's timeout covers only the wait for the response headers.
+- Aborting the signal ends the loop without an error and releases the connection, and so does leaving the loop early with `break` or `return`.
+- There is no automatic reconnect. Keep the last `frame.id` you saw and call again with it as `lastEventId`.
+
+### Through the runtime
+
+With `@forge-go/client-core` configured, a request stream goes through the same `RestTransport`, so it gets the transport's base URL, credentials mode and `AuthProvider`, and a 401 before the first frame refreshes the credential once and retries once:
+
+```ts
+import { configureClient, requestStream, RestTransport } from '@forge-go/client-core';
+import { ops } from './generated/ops';
+import type { AgentsChatStreamEvent } from './generated/rest';
+
+configureClient({ transport: new RestTransport({ client: httpClient, auth }), entities });
+
+const agentsChatStream = requestStream<AgentsChatStreamEvent>(ops.agentsChatStream);
+
+for await (const frame of agentsChatStream({ path: { id: agentId }, body: { message: 'Hi' } }, { signal })) {
+  // ...
+}
+```
+
+The client handed to `RestTransport` streams through its `stream(config)` method, which the generated `HTTPClient` has whenever the document declares a request stream. An adapter that routes `request` to several generated clients needs to route `stream` the same way. `streamRequest(transport, { meta, args })` is the same call without a binding.
 
 ## `package.json`
 
