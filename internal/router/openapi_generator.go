@@ -997,12 +997,93 @@ func (g *openAPIGenerator) extractRequestSchema(spec *OpenAPISpec, route RouteIn
 	return requestBody, nil
 }
 
-// extractResponseSchemas processes response schemas from route metadata.
+// extractResponseSchemas processes response schemas from route metadata: the
+// responses WithResponseSchema (or the handler's return type) declares, then
+// the per-media-type schemas WithResponseMediaType lays over them.
 func (g *openAPIGenerator) extractResponseSchemas(spec *OpenAPISpec, operation *Operation, route RouteInfo) error {
 	if route.Metadata == nil {
 		return nil
 	}
 
+	if err := g.extractDeclaredResponses(spec, operation, route); err != nil {
+		return err
+	}
+
+	return g.applyResponseMediaTypes(spec, operation, route.Metadata)
+}
+
+// applyResponseMediaTypes sets, for each status and media type
+// WithResponseMediaType declared, that media type's entry of the response's
+// content to its own schema. It replaces the entry WithResponseSchema and
+// WithResponseContentTypes gave that media type, adds it when they gave none,
+// and leaves the other media types alone. A status with no response yet gets
+// one described by its status text.
+func (g *openAPIGenerator) applyResponseMediaTypes(spec *OpenAPISpec, operation *Operation, metadata map[string]any) error {
+	byStatus, ok := metadata["openapi.responseMediaTypes"].(map[int]map[string]any)
+	if !ok {
+		return nil
+	}
+
+	for statusCode, schemas := range byStatus {
+		key := strconv.Itoa(statusCode)
+
+		response := operation.Responses[key]
+		if response == nil {
+			description := http.StatusText(statusCode)
+			if description == "" {
+				description = "Response"
+			}
+
+			response = &Response{Description: description}
+			operation.Responses[key] = response
+		}
+
+		if response.Content == nil {
+			response.Content = make(map[string]*MediaType, len(schemas))
+		}
+
+		for mediaType, schemaOrType := range schemas {
+			schema, err := g.responseBodySchema(spec, schemaOrType)
+			if err != nil {
+				return err
+			}
+
+			response.Content[mediaType] = &MediaType{Schema: schema}
+		}
+	}
+
+	return nil
+}
+
+// responseBodySchema is the schema of a response body given as a *Schema, or
+// as a value whose type is turned into one, a struct registered as a component
+// and referenced.
+func (g *openAPIGenerator) responseBodySchema(spec *OpenAPISpec, schemaOrType any) (*Schema, error) {
+	if s, ok := schemaOrType.(*Schema); ok {
+		return s, nil
+	}
+
+	schema, err := g.schemas.GenerateSchema(schemaOrType)
+	if err != nil || schema == nil {
+		return schema, err
+	}
+
+	if rt := reflect.TypeOf(schemaOrType); rt != nil {
+		if rt.Kind() == reflect.Pointer {
+			rt = rt.Elem()
+		}
+
+		if rt.Kind() == reflect.Struct && spec.Components != nil {
+			schema = g.schemas.registerComponent(rt, "", schema)
+		}
+	}
+
+	return schema, nil
+}
+
+// extractDeclaredResponses builds the responses WithResponseSchema declares,
+// or, when it declares none, the 200 the handler's return type gives.
+func (g *openAPIGenerator) extractDeclaredResponses(spec *OpenAPISpec, operation *Operation, route RouteInfo) error {
 	// Get content types
 	contentTypes := []string{"application/json"}
 	if types, ok := route.Metadata["openapi.responseContentTypes"].([]string); ok {

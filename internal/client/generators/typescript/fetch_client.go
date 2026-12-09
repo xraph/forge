@@ -30,6 +30,12 @@ func (g *FetchClientGenerator) GenerateBaseClient(spec *client.APISpec, config c
 	// byte for byte as before.
 	streams := len(spec.RequestStreams) > 0
 
+	// Declared, and checked in executeRequest, only when some operation
+	// declares a download the content-type rule would otherwise read as JSON
+	// or text (rest.go's binaryResponseMediaTypes), so every other client's
+	// fetch.ts is the one it always was.
+	binary := anyBinaryResponse(spec)
+
 	// Imports
 	buf.WriteString("// Base HTTP client using native fetch\n")
 
@@ -116,6 +122,16 @@ func (g *FetchClientGenerator) GenerateBaseClient(spec *client.APISpec, config c
 	buf.WriteString("  // genuinely empty text/plain or binary body is valid data for an\n")
 	buf.WriteString("  // endpoint that never declared a no-content response.\n")
 	buf.WriteString("  allowEmptyBody?: boolean;\n")
+
+	if binary {
+		buf.WriteString("  // Set by the generated method, and by the operation manifest for a\n")
+		buf.WriteString("  // generic caller, to the media type essences this operation declares\n")
+		buf.WriteString("  // as file downloads (a binary string schema) although the content-type\n")
+		buf.WriteString("  // rule below would read them as JSON or text: an XLIFF or CSV export.\n")
+		buf.WriteString("  // A response of one of these types is returned as the Blob it was\n")
+		buf.WriteString("  // read as, Content-Type intact.\n")
+		buf.WriteString("  binaryResponseTypes?: readonly string[] | undefined;\n")
+	}
 
 	if streams {
 		buf.WriteString("  // Set by stream() for a request stream: executeRequest hands the\n")
@@ -626,6 +642,16 @@ func (g *FetchClientGenerator) GenerateBaseClient(spec *client.APISpec, config c
 	buf.WriteString("      }\n\n")
 
 	buf.WriteString("      const essence = mediaEssence(response.headers.get('content-type'));\n")
+
+	if binary {
+		buf.WriteString("      // A media type the operation declared as a file download stays the\n")
+		buf.WriteString("      // Blob its return type promises, even when it is +xml, text/csv or\n")
+		buf.WriteString("      // JSON, which the branches below would otherwise parse or decode.\n")
+		buf.WriteString("      if (requestConfig.binaryResponseTypes?.includes(essence)) {\n")
+		buf.WriteString("        return blob as any;\n")
+		buf.WriteString("      }\n\n")
+	}
+
 	buf.WriteString("      if (isJSONMediaType(essence)) {\n")
 	buf.WriteString("        // An empty body under a declared JSON type is a genuine error, not a\n")
 	buf.WriteString("        // legitimate value (unless allowEmptyBody already returned above) —\n")

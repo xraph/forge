@@ -545,3 +545,37 @@ describe('cross-origin credentials', () => {
     expect('credentials' in (client.calls[0] as object)).toBe(false);
   });
 });
+
+/**
+ * A file download the generated client would otherwise parse as text: an XLIFF
+ * or CSV export. `HTTPClient#request` returns it as a Blob only when the config
+ * names its media type, and this transport builds that config, so the hint the
+ * generator writes into the manifest has to reach it. The Go half is
+ * TestBinaryResponsesAreReturnedAsBlobsAtRuntime in
+ * internal/client/generators/typescript/binary_response_test.go.
+ */
+describe('binary response types reach the generated client', () => {
+  const exportOp: OperationMeta = {
+    method: 'GET',
+    path: '/i18n/export',
+    provides: [],
+    invalidates: [],
+    binaryResponseTypes: ['application/xliff+xml', 'text/csv'],
+  };
+
+  it('forwards them from the operation onto the request config', async () => {
+    const client = fakeClient(() => new Blob(['<xliff/>']));
+
+    await new RestTransport({ client }).execute({ meta: exportOp, args: {} });
+
+    expect(client.calls[0]?.binaryResponseTypes).toEqual(['application/xliff+xml', 'text/csv']);
+  });
+
+  it('omits the key for an operation that declares none', async () => {
+    const client = fakeClient(() => ({ ok: true }));
+
+    await new RestTransport({ client }).execute({ meta: create, args: { body: { id: 1 } } });
+
+    expect('binaryResponseTypes' in (client.calls[0] as object)).toBe(false);
+  });
+});
