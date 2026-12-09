@@ -334,6 +334,58 @@ func (o *routeResponseContentTypes) Apply(config *RouteConfig) {
 	config.Metadata["openapi.responseContentTypes"] = o.types
 }
 
+// WithResponseMediaType declares the schema of one media type of the
+// statusCode response, for an operation whose media types carry different
+// bodies: a JSON object beside a CSV or XLIFF file download, say. Call it once
+// per media type.
+//
+// schemaOrType is what WithResponseSchema takes (a *Schema, or a value whose
+// type is turned into one, a struct becoming a component $ref) and is the body
+// only; response headers still come from WithResponseSchema. A file download
+// is BinarySchema().
+//
+// It replaces, for that media type only, the schema WithResponseSchema and
+// WithResponseContentTypes give the status, and adds the media type when they
+// do not list it, so WithResponseSchema(code, description, nil) followed by
+// one WithResponseMediaType per media type describes the response entirely.
+// Without a WithResponseSchema for the status, the description is the status
+// text ("OK" for 200).
+func WithResponseMediaType(statusCode int, mediaType string, schemaOrType any) RouteOption {
+	return &routeResponseMediaType{statusCode: statusCode, mediaType: mediaType, schema: schemaOrType}
+}
+
+type routeResponseMediaType struct {
+	statusCode int
+	mediaType  string
+	schema     any
+}
+
+func (o *routeResponseMediaType) Apply(config *RouteConfig) {
+	if config.Metadata == nil {
+		config.Metadata = make(map[string]any)
+	}
+
+	byStatus, ok := config.Metadata["openapi.responseMediaTypes"].(map[int]map[string]any)
+	if !ok {
+		byStatus = make(map[int]map[string]any)
+		config.Metadata["openapi.responseMediaTypes"] = byStatus
+	}
+
+	if byStatus[o.statusCode] == nil {
+		byStatus[o.statusCode] = make(map[string]any)
+	}
+
+	byStatus[o.statusCode][o.mediaType] = o.schema
+}
+
+// BinarySchema is the schema of a file: a string in the binary format, what
+// a `format:"binary"` field renders as. Give it to WithResponseMediaType for
+// a media type the operation answers with a download. Each call returns a new
+// *Schema.
+func BinarySchema() *Schema {
+	return &Schema{Type: "string", Format: "binary"}
+}
+
 // DiscriminatorConfig defines discriminator for polymorphic types.
 type DiscriminatorConfig struct {
 	PropertyName string

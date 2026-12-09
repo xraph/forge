@@ -265,6 +265,21 @@ func WithResponseContentTypes(types ...string) RouteOption {
 	return router.WithResponseContentTypes(types...)
 }
 
+// WithResponseMediaType declares the schema of one media type of the
+// statusCode response, for an operation whose media types carry different
+// bodies, such as a JSON object beside a CSV download. It replaces that media
+// type's entry from WithResponseSchema and WithResponseContentTypes, or adds
+// it, and leaves the others alone. See router.WithResponseMediaType.
+func WithResponseMediaType(statusCode int, mediaType string, schemaOrType any) RouteOption {
+	return router.WithResponseMediaType(statusCode, mediaType, schemaOrType)
+}
+
+// BinarySchema is the schema of a file download (type string, format binary),
+// for WithResponseMediaType. Each call returns a new *Schema.
+func BinarySchema() *Schema {
+	return router.BinarySchema()
+}
+
 // OpenAPI Advanced Features
 
 // WithDiscriminator adds discriminator support for polymorphic schemas.
