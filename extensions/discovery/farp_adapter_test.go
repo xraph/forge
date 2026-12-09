@@ -238,7 +238,7 @@ func TestForgeRoutesToRouteDescriptors_metadata(t *testing.T) {
 		Method: "POST",
 		Path:   "/files",
 		Metadata: map[string]any{
-			"openapi.requestType":   reflect.TypeOf(uploadRequest{}),
+			"openapi.requestType":   reflect.TypeFor[uploadRequest](),
 			"openapi.requestSchema": uploadRequest{},
 			"asyncapi.tags":         []string{"files"},
 			"orpc.exclude":          true,
@@ -255,6 +255,7 @@ func TestForgeRoutesToRouteDescriptors_metadata(t *testing.T) {
 
 	got := descriptors[0].Metadata
 	want := map[string]any{"auth.mode": "required", "region": "east"}
+
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("metadata = %v, want %v", got, want)
 	}
