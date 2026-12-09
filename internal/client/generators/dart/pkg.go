@@ -147,6 +147,10 @@ func renderReadme(e *emission) string {
 		writeStreamingSection(&b, e)
 	}
 
+	if len(e.requestStreams) > 0 {
+		writeRequestStreamsSection(&b, e)
+	}
+
 	b.WriteString("\n## Integers\n\n")
 
 	if config.Int64 == client.Int64Int {
@@ -210,6 +214,28 @@ func writeStreamingSection(b *strings.Builder, e *emission) {
 	}
 
 	b.WriteString("\nA socket reconnects after a drop and queues what it could not send. `LiveOptions` sets how.\n")
+}
+
+// writeRequestStreamsSection describes RequestStreamClient.
+func writeRequestStreamsSection(b *strings.Builder, e *emission) {
+	first := e.requestStreams[0]
+
+	b.WriteString("\n## Request streams\n\n")
+	b.WriteString("An operation answered with server-sent events, such as a chat that POSTs a message and streams the reply, is a method on `RequestStreamClient` in `lib/src/request_streams.dart`. ")
+	b.WriteString("Build it over the `RestTransport` the bindings use, so it sends the same credentials and refreshes them the same way:\n\n```dart\n")
+	b.WriteString("final transport = RestTransport(baseUrl: Uri.parse('https://api.example.com'));\n")
+	b.WriteString("final streams = RequestStreamClient(transport);\n")
+
+	args := ""
+	if first.op.hasArgs() {
+		args = first.op.args + "(...)"
+	}
+
+	fmt.Fprintf(b, "// await for (final frame in streams.%s(%s)) { ... }\n```\n", first.method, args)
+	b.WriteString("\nEach frame is a raw `SseFrame`: its `event`, `id`, `retry` and `data`, the data undecoded. ")
+	b.WriteString("Where the document names a stream's events, its `...Events` class holds the names and a decoder for each named payload. ")
+	b.WriteString("A non-2xx answer fails the stream with an `HttpStatusError`, which `apiErrorOf` maps to an `ApiError`. ")
+	b.WriteString("Nothing reconnects by itself: call again with `lastEventId` to resume.\n")
 }
 
 func hasFile(files map[string]string, name string) bool {
