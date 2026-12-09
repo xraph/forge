@@ -85,8 +85,8 @@ func TestSeparateStreamEndpoints(t *testing.T) {
 			},
 			{Method: "GET", Path: "/ws/lobby", OperationID: "lobbySocket", Stream: StreamWebSocket},
 			{Method: "GET", Path: "/wt", Stream: StreamWebTransport},
-			// Only OpenAPI knows about it, and its path has a parameter the
-			// stream clients would not substitute.
+			// Only OpenAPI knows about it, and its path has a parameter an
+			// EventSource client would not substitute: a request stream.
 			{Method: "GET", Path: "/instances/{id}/usage/stream", Stream: StreamSSE},
 		},
 		SSEs: []SSEEndpoint{{ID: "logs", Path: "/instances/:id/logs/stream"}},
@@ -120,15 +120,83 @@ func TestSeparateStreamEndpoints(t *testing.T) {
 		t.Errorf("WebTransports = %+v, want /wt", spec.WebTransports)
 	}
 
-	if len(spec.Warnings) != 1 || !strings.Contains(spec.Warnings[0], "GET /instances/{id}/usage/stream") {
-		t.Errorf("warnings = %v, want one naming the parameterized stream", spec.Warnings)
+	if len(spec.Warnings) != 0 {
+		t.Errorf("warnings = %v, want none: the parameterized stream is a request stream now", spec.Warnings)
+	}
+
+	if len(spec.RequestStreams) != 1 || spec.RequestStreams[0].Path != "/instances/{id}/usage/stream" {
+		t.Errorf("RequestStreams = %+v, want the parameterized usage stream", spec.RequestStreams)
 	}
 
 	// Idempotent.
 	spec.SeparateStreamEndpoints()
 
-	if len(spec.Endpoints) != 1 || len(spec.SSEs) != 2 || len(spec.WebSockets) != 1 || len(spec.Warnings) != 1 {
-		t.Errorf("a second pass changed the spec: %d endpoints, %d SSEs, %d sockets, %d warnings",
-			len(spec.Endpoints), len(spec.SSEs), len(spec.WebSockets), len(spec.Warnings))
+	if len(spec.Endpoints) != 1 || len(spec.SSEs) != 2 || len(spec.WebSockets) != 1 ||
+		len(spec.RequestStreams) != 1 || len(spec.Warnings) != 0 {
+		t.Errorf("a second pass changed the spec: %d endpoints, %d SSEs, %d sockets, %d request streams, %d warnings",
+			len(spec.Endpoints), len(spec.SSEs), len(spec.WebSockets), len(spec.RequestStreams), len(spec.Warnings))
+	}
+}
+
+func TestSeparateStreamEndpointsKeepsRequestStreams(t *testing.T) {
+	body := &RequestBody{Required: true, Content: map[string]*MediaType{
+		"application/json": {Schema: &Schema{Ref: "#/components/schemas/ChatRequest"}},
+	}}
+	delta := &Schema{Type: "object", Properties: map[string]*Schema{"content": {Type: "string"}}}
+	spec := &APISpec{
+		Endpoints: []Endpoint{
+			// A POST that answers as a stream: AsyncAPI describes its frames.
+			{
+				Method: "POST", Path: "/agents/{id}/chat/stream", OperationID: "agentsChatStream",
+				Stream: StreamSSE, RequestBody: body,
+				PathParams: []Parameter{{Name: "id", In: "path", Required: true, Schema: &Schema{Type: "string"}}},
+				Security:   []SecurityRequirement{{SchemeName: "bearerAuth"}},
+			},
+			// A POST stream only OpenAPI knows about.
+			{Method: "POST", Path: "/runs/{runId}/resume", OperationID: "runsResume", Stream: StreamSSE, RequestBody: body},
+		},
+		SSEs: []SSEEndpoint{
+			{ID: "agentChatStream", Path: "/agents/{id}/chat/stream", EventSchemas: map[string]*Schema{"content_delta": delta}},
+			{ID: "events", Path: "/agents/events"},
+		},
+	}
+
+	spec.SeparateStreamEndpoints()
+
+	if len(spec.Endpoints) != 0 {
+		t.Errorf("Endpoints = %+v, want none: a stream is never bound as a request", spec.Endpoints)
+	}
+
+	if len(spec.SSEs) != 1 || spec.SSEs[0].ID != "events" {
+		t.Errorf("SSEs = %+v, want only the GET channel: an EventSource cannot send a POST", spec.SSEs)
+	}
+
+	if len(spec.RequestStreams) != 2 {
+		t.Fatalf("RequestStreams = %+v, want the chat stream and the resume stream", spec.RequestStreams)
+	}
+
+	chat := spec.RequestStreams[0]
+	if chat.Method != "POST" || chat.OperationID != "agentsChatStream" || chat.RequestBody != body ||
+		len(chat.PathParams) != 1 || len(chat.Security) != 1 {
+		t.Errorf("chat stream = %+v, want the operation's method, id, body, path params and security", chat.Endpoint)
+	}
+
+	if chat.EventSchemas["content_delta"] != delta {
+		t.Errorf("chat stream events = %v, want the AsyncAPI channel's frames", chat.EventSchemas)
+	}
+
+	resume := spec.RequestStreams[1]
+	if resume.OperationID != "runsResume" || resume.EventSchemas == nil || len(resume.EventSchemas) != 0 {
+		t.Errorf("resume stream = %+v, want its id and an empty event map", resume)
+	}
+
+	if len(spec.Warnings) != 0 {
+		t.Errorf("warnings = %v, want none", spec.Warnings)
+	}
+
+	spec.SeparateStreamEndpoints()
+
+	if len(spec.RequestStreams) != 2 || len(spec.SSEs) != 1 {
+		t.Errorf("a second pass changed the spec: %d request streams, %d SSEs", len(spec.RequestStreams), len(spec.SSEs))
 	}
 }
