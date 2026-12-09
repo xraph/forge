@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.15.2](https://github.com/xraph/forge/compare/v1.15.1...v1.15.2) (2026-12-09)
+
+
+### Features
+
+* **client:** request streams for SSE operations that send a request (#138) ([868b3447](https://github.com/xraph/forge/commit/868b3447))
+
+
+### Bug Fixes
+
+* **discovery:** keep internal and unencodable metadata out of the route table (#137) ([e962ce7e](https://github.com/xraph/forge/commit/e962ce7e))
+
+
+### Maintenance
+
+* **changelog:** update CHANGELOG.md for v1.15.1 ([b89db7d9](https://github.com/xraph/forge/commit/b89db7d9))
+
 ## [1.15.1](https://github.com/xraph/forge/compare/v1.15.0...v1.15.1) (2026-12-08)
 
 
