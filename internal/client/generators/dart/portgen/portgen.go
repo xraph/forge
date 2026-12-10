@@ -88,7 +88,7 @@ var targets = []target{
 		sources: []source{
 			{"codecs.go", []string{
 				"codecEntry", "codecField", "codecDiscriminator", "codecTable", "refName", "arrayRefCodecID",
-				"registerEndpointArrayBodyCodecs", "additionalPropertiesSegment", "codecIDFor", "add",
+				"registerEndpointArrayBodyCodecs", "registerEndpointResponseUnions", "additionalPropertiesSegment", "codecIDFor", "add",
 				"unionEntry", "checkDiscriminatorTSNameAgreement", "allOfLayer", "flattenAllOfLayers",
 				"allOfEntry", "requiredWireFields", "buildCodecTable", "sortedCodecIDs",
 			}},
@@ -117,7 +117,7 @@ var targets = []target{
 				"entityRow", "entityRows", "renameEntityField", "renameEntityFields", "renameDerivedIDTags",
 				"operationSecurityKeys", "duplexMessageNames",
 			}},
-			{"rest.go", []string{"mediaEssence", "isJSONMediaType", "jsonMediaKey", "requestBodyContentType", "endpointLabel", "schemaCodecRef", "requestBodyCodecRef", "responseCodecRef"}},
+			{"rest.go", []string{"mediaEssence", "isJSONMediaType", "jsonMediaKey", "requestBodyContentType", "endpointLabel", "schemaCodecRef", "requestBodyCodecRef", "responseCodecRef", "responseUnionCodecID"}},
 			{"facades.go", []string{"isReadMethod"}},
 			{"capabilities.go", []string{"sortedUniqueStrings"}},
 		},

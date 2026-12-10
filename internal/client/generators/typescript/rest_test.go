@@ -1053,23 +1053,17 @@ func TestRestPopulatesCodecRefsFromStaticSchemaIDs(t *testing.T) {
 	assert.NotContains(t, rawCreate, "responseCodec", "raw.create's response is 204 (no content)")
 }
 
-// TestRestResponseCodecRefOmittedWhenAmbiguousAcrossStatuses asserts the
-// conservative choice for an endpoint whose 2xx set resolves to two DIFFERENT
-// named JSON schemas (e.g. 200 -> User, 201 -> Team): there is no single
-// codec id correct for every status this call could resolve to, so
-// responseCodec is left unset entirely rather than guessing one of them (which
-// would silently mis-rename the other status's shape).
-//
-// Fix-round-1 review (IMPORTANT 2): leaving responseCodec unset here is only
-// honest if it's ALSO surfaced — the method still declares
-// Promise<types.User | types.Team>, a camelCase-typed value that will never
-// actually be renamed, and silence would just move the lie from "wrong
-// rename" to "quietly no rename at all". RESTGenerator.Generate now returns
-// (string, []string) — mirroring CodecGenerator's own warnings channel — and
-// must name the endpoint and the reason here.
-func TestRestResponseCodecRefOmittedWhenAmbiguousAcrossStatuses(t *testing.T) {
+// ambiguousStatusSpec is an endpoint whose 2xx set resolves to two DIFFERENT
+// named JSON schemas, the shape of a run that answers 200 with its output or
+// 202 when it parks: 200 -> User (requires id), 201 -> Team (requires
+// team_name).
+func ambiguousStatusSpec() *client.APISpec {
 	spec := baseSpec()
-	spec.Schemas["Team"] = &client.Schema{Type: "object", Properties: map[string]*client.Schema{"name": {Type: "string"}}}
+	spec.Schemas["Team"] = &client.Schema{
+		Type:       "object",
+		Required:   []string{"team_name"},
+		Properties: map[string]*client.Schema{"team_name": {Type: "string"}, "member_count": {Type: "integer"}},
+	}
 	spec.Endpoints = append(spec.Endpoints, client.Endpoint{
 		Method: "POST", Path: "/ambiguous", OperationID: "ambiguous.create",
 		Responses: map[int]*client.Response{
@@ -1078,13 +1072,89 @@ func TestRestResponseCodecRefOmittedWhenAmbiguousAcrossStatuses(t *testing.T) {
 		},
 	})
 
+	return spec
+}
+
+// TestRestResponseCodecRef_unionAcrossStatuses asserts that an endpoint whose
+// 2xx set resolves to two different named schemas decodes through a union of
+// them, in status order. It used to get no codec at all, which left a
+// camelCase-typed `User | Team` over a wire-cased payload. The runtime's
+// undiscriminated union picks the member whose required fields are present,
+// so each status decodes as its own schema.
+func TestRestResponseCodecRef_unionAcrossStatuses(t *testing.T) {
+	spec := ambiguousStatusSpec()
+
 	code, warnings := NewRESTGenerator().Generate(spec, baseConfig())
 	block := requestConfigBlock(t, code, "let __path = `/ambiguous`;\n")
-	assert.NotContains(t, block, "responseCodec",
-		"two different named schemas across the 2xx set have no single codec id correct for every status this call could resolve")
+	assert.Contains(t, block, `responseCodec: CODECS["User|Team"]`)
+	assert.Empty(t, warnings, "a union whose members can each be told apart is not a skip")
 
-	require.Len(t, warnings, 1, "the skip must be surfaced as a warning, not silent: %v", warnings)
-	assert.Contains(t, warnings[0], "ambiguous.create", "the warning must name the endpoint it applies to")
+	table := buildCodecTable(spec, baseConfig())
+	entry, ok := table.entries["User|Team"]
+	require.True(t, ok, "the union the response names must be in the codec table")
+	assert.Equal(t, "union", entry.Kind)
+	assert.Equal(t, []string{"User", "Team"}, entry.Members, "members in status order")
+}
+
+// TestRestResponseCodecRef_unionWarnsWhenAMemberCannotBeToldApart asserts the
+// warning when one of the schemas has no required fields: the runtime cannot
+// pick it by shape, so that status passes through un-renamed.
+func TestRestResponseCodecRef_unionWarnsWhenAMemberCannotBeToldApart(t *testing.T) {
+	spec := ambiguousStatusSpec()
+	spec.Schemas["Team"].Required = nil
+
+	warnings := buildCodecTable(spec, baseConfig()).warnings
+	require.Len(t, warnings, 1, "%v", warnings)
+	assert.Contains(t, warnings[0], "ambiguous.create")
+	assert.Contains(t, warnings[0], "Team")
+}
+
+// TestRESTClientDecodesEachStatusThroughItsOwnSchema runs the generated client
+// against both statuses of the ambiguous endpoint.
+func TestRESTClientDecodesEachStatusThroughItsOwnSchema(t *testing.T) {
+	out, err := NewGenerator().Generate(context.Background(), ambiguousStatusSpec(), baseConfig())
+	require.NoError(t, err)
+
+	opModule := NewOpsManifestGenerator().GenerateModules(ambiguousStatusSpec(), baseConfig())["src/ops/ambiguous.create.ts"]
+	assert.Contains(t, opModule, "responseCodec: codec_User_Team",
+		"the operation module hooks run through names the same union")
+	assert.Contains(t, opModule, "from '../codecs/User_Team'")
+	assert.Contains(t, out.Files["src/codecs/User_Team.ts"], `"kind": "union"`)
+
+	dir := t.TempDir()
+	writeTree(t, dir, out.Files)
+
+	driver := `
+import { RESTClient } from './rest';
+
+async function answer(status: number, body: unknown) {
+  (globalThis as any).fetch = async () => new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+  const client: any = new RESTClient({ baseURL: 'http://example.invalid' });
+  return client.ambiguous.create();
+}
+
+async function main() {
+  const user = await answer(200, { id: 'u1', user_id: 'w1' });
+  const team = await answer(201, { team_name: 'core', member_count: 3 });
+  console.log(JSON.stringify({ user, team }));
+}
+
+main().catch((err) => { console.error(err); process.exit(1); });
+`
+	writeTree(t, dir, map[string]string{"src/__driver_union_status.ts": driver})
+
+	stdout := runNodeDriver(t, dir, "src/__driver_union_status.ts")
+
+	var result struct {
+		User map[string]any `json:"user"`
+		Team map[string]any `json:"team"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &result), stdout)
+	assert.Equal(t, map[string]any{"id": "u1", "userId": "w1"}, result.User)
+	assert.Equal(t, map[string]any{"teamName": "core", "memberCount": float64(3)}, result.Team)
 }
 
 // TestRestResponseCodecRefOmittedForInlineJSONSchema asserts that an inline

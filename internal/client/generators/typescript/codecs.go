@@ -254,6 +254,44 @@ func registerEndpointArrayBodyCodecs(table *codecTable, spec *client.APISpec) {
 	}
 }
 
+// registerEndpointResponseUnions registers the union codec entry
+// responseCodecRef names when an endpoint's 2xx responses resolve to more
+// than one schema, such as a run that answers 200 with its output and 202
+// when it parks.
+//
+// The runtime matches an undiscriminated union by required fields, and skips
+// a member that has none: a response of that status passes through
+// un-renamed. That is warned about here, by endpoint and member, because the
+// declared return type still promises the renamed shape.
+func registerEndpointResponseUnions(table *codecTable, spec *client.APISpec) {
+	for i := range spec.Endpoints {
+		endpoint := &spec.Endpoints[i]
+
+		id, _ := responseCodecRef(endpoint)
+		if !strings.Contains(id, "|") {
+			continue
+		}
+
+		if _, seen := table.entries[id]; seen {
+			continue
+		}
+
+		members := strings.Split(id, "|")
+		table.entries[id] = codecEntry{Kind: "union", Members: members}
+
+		for _, member := range members {
+			entry, ok := table.entries[member]
+			if ok && entry.Kind == "object" && len(entry.Required) > 0 {
+				continue
+			}
+
+			table.warnings = append(table.warnings, fmt.Sprintf(
+				"endpoint %q: 2xx response schema %q has no required fields, so a response of that status cannot be told apart from the others and is passed through un-renamed",
+				endpointLabel(endpoint), member))
+		}
+	}
+}
+
 // additionalPropertiesSegment is the synthetic path segment used for an
 // additionalProperties VALUE schema's own codec/collision namespace ("<id>."
 // + additionalPropertiesSegment), by codecTable.add, checkSchemaFieldCollisions
@@ -1024,6 +1062,7 @@ func buildCodecTable(spec *client.APISpec, config client.GeneratorConfig) *codec
 	}
 
 	registerEndpointArrayBodyCodecs(table, spec)
+	registerEndpointResponseUnions(table, spec)
 
 	sort.Strings(table.warnings)
 
