@@ -846,11 +846,14 @@ func requestBodyCodecRef(endpoint *client.Endpoint) (id string, warning string) 
 //     OTHER status's differently-shaped response through an unrelated named
 //     schema's codec;
 //   - two DIFFERENT resolved ids across the 2xx set (e.g. 200 -> "User",
-//     201 -> "Team") have no single id correct for every status this call
-//     could resolve to — a warning naming both is returned rather than
-//     guessing and silently mis-rendering whichever status wasn't chosen.
+//     201 -> "Team") resolve to a union of them, in status order
+//     (responseUnionCodecID). decode() still cannot see the status, but the
+//     runtime's undiscriminated union picks the member whose required fields
+//     the value carries, so each status decodes as its own schema. The codec
+//     table registers the union and warns when a member has no required
+//     fields to be told apart by (registerEndpointResponseUnions).
 //
-// Both warning paths matter for the same reason requestBodyCodecRef's does:
+// The warning path matters for the same reason requestBodyCodecRef's does:
 // generateReturnType's declared union still promises a renamed shape
 // (`Promise<types.User | types.Team>`), so silently emitting no
 // responseCodec at all would leave that promise looking honored at the type
@@ -877,9 +880,8 @@ func responseCodecRef(endpoint *client.Endpoint) (id string, warning string) {
 
 	sort.Ints(codes)
 
-	var ref string
-
-	sawJSON := false
+	refs := make([]string, 0, len(codes))
+	seen := make(map[string]bool, len(codes))
 
 	for _, code := range codes {
 		resp := endpoint.Responses[code]
@@ -899,21 +901,23 @@ func responseCodecRef(endpoint *client.Endpoint) (id string, warning string) {
 				endpointLabel(endpoint), code)
 		}
 
-		if !sawJSON {
-			sawJSON = true
-			ref = name
+		if !seen[name] {
+			seen[name] = true
 
-			continue
-		}
-
-		if ref != name {
-			return "", fmt.Sprintf(
-				"endpoint %q: JSON 2xx responses resolve to more than one named schema (%q and %q) -- there is no single codec id correct for every status this call could resolve to, so none of them will be decoded",
-				endpointLabel(endpoint), ref, name)
+			refs = append(refs, name)
 		}
 	}
 
-	return ref, ""
+	return responseUnionCodecID(refs), ""
+}
+
+// responseUnionCodecID is the codec id for a response that is one of refs,
+// in status order: the single ref itself, or a synthetic union id.
+//
+// "|" cannot appear in an OpenAPI component schema name, so the union id
+// never collides with a real schema's own entry.
+func responseUnionCodecID(refs []string) string {
+	return strings.Join(refs, "|")
 }
 
 // generateParameters generates method parameters. Query and header parameters
