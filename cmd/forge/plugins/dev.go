@@ -752,6 +752,10 @@ type appWatcher struct {
 	mu        sync.Mutex
 	debouncer *debouncer
 	mainFile  string
+
+	// build compiles the app to out. Nil means goBuild; tests put a stand-in
+	// here so a restart can be exercised without compiling a program.
+	build func(ctx context.Context, out string) error
 }
 
 // newAppWatcher creates a new app watcher.
@@ -798,14 +802,20 @@ func newAppWatcher(cfg *config.ForgeConfig, app *AppInfo) (*appWatcher, error) {
 // have been extracted to dev_shared.go as package-level functions shared with
 // dockerAppWatcher.
 
-// buildApp compiles the user's main package into a stable per-app path inside
-// the project's .forge/dev directory. We rebuild in place each time so the
-// path stays predictable (helpful for debuggers and codesigning) and old
-// artifacts don't accumulate in the OS temp dir.
-func (aw *appWatcher) buildApp(ctx context.Context) (string, error) {
+// buildApp compiles the user's main package and returns two paths: where the
+// new binary was written and the stable per-app path in the project's
+// .forge/dev directory that the app runs from. The stable path stays
+// predictable (helpful for debuggers and codesigning) and old artifacts don't
+// accumulate in the OS temp dir.
+//
+// The binary is written beside the stable path, not over it, so the app that
+// is running keeps serving for the whole build, and a build that fails leaves
+// it untouched. Start moves the new binary into place once the old app is
+// stopped.
+func (aw *appWatcher) buildApp(ctx context.Context) (built, binPath string, err error) {
 	buildDir := filepath.Join(aw.config.RootDir, ".forge", "dev")
 	if err := os.MkdirAll(buildDir, 0o755); err != nil {
-		return "", fmt.Errorf("create build dir: %w", err)
+		return "", "", fmt.Errorf("create build dir: %w", err)
 	}
 
 	binName := aw.app.Name
@@ -817,18 +827,35 @@ func (aw *appWatcher) buildApp(ctx context.Context) (string, error) {
 		binName += ".exe"
 	}
 
-	binPath := filepath.Join(buildDir, binName)
+	binPath = filepath.Join(buildDir, binName)
+	built = filepath.Join(buildDir, ".next-"+binName)
 
-	cmd := exec.CommandContext(ctx, "go", "build", "-tags", "forge_debug", "-o", binPath, mainPackage(aw.mainFile))
+	build := aw.build
+	if build == nil {
+		build = aw.goBuild
+	}
+
+	if err := build(ctx, built); err != nil {
+		_ = os.Remove(built)
+
+		return "", "", err
+	}
+
+	return built, binPath, nil
+}
+
+// goBuild runs `go build` for the app's main package, writing the binary to out.
+func (aw *appWatcher) goBuild(ctx context.Context, out string) error {
+	cmd := exec.CommandContext(ctx, "go", "build", "-tags", "forge_debug", "-o", out, mainPackage(aw.mainFile))
 	cmd.Dir = aw.config.RootDir
 	cmd.Stdout = os.Stdout
 
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("go build: %w", err)
+		return fmt.Errorf("go build: %w", err)
 	}
 
-	return binPath, nil
+	return nil
 }
 
 // Start starts the application process.
@@ -836,7 +863,30 @@ func (aw *appWatcher) Start(ctx cli.CommandContext) error {
 	aw.mu.Lock()
 	defer aw.mu.Unlock()
 
-	// Kill existing process if running
+	ctx.Info(fmt.Sprintf("Building %s...", aw.app.Name))
+
+	// Build the binary first, then exec it directly. We deliberately avoid
+	// `go run` here: it spawns the compiled binary as a grandchild, and on
+	// abrupt shutdown (kill -9 of forge dev, parent shell exit) those
+	// grandchildren get reparented to PID 1 and survive with their dispatch
+	// loops still hammering the database. Building once and exec'ing the
+	// binary directly means there's exactly one process to track and
+	// killProcessGroup reliably reaches it.
+	//
+	// The build runs while the current app is still serving. Stopping it first
+	// meant every reload took the app down for the whole build, which for a
+	// large binary is a minute or more, and a build that failed left nothing
+	// running at all until the next change compiled.
+	built, binPath, err := aw.buildApp(ctx.Context())
+	if err != nil {
+		if aw.cmd != nil {
+			ctx.Warning(fmt.Sprintf("Build failed; %s keeps running the previous build", aw.app.Name))
+		}
+
+		return fmt.Errorf("build failed: %w", err)
+	}
+
+	// Stop the current app now that its replacement is ready.
 	if aw.cmd != nil && aw.cmd.Process != nil {
 		aw.killProcess()
 
@@ -859,19 +909,14 @@ func (aw *appWatcher) Start(ctx cli.CommandContext) error {
 		}
 	}
 
-	ctx.Success(fmt.Sprintf("Starting %s...", aw.app.Name))
-
-	// Build the binary first, then exec it directly. We deliberately avoid
-	// `go run` here: it spawns the compiled binary as a grandchild, and on
-	// abrupt shutdown (kill -9 of forge dev, parent shell exit) those
-	// grandchildren get reparented to PID 1 and survive with their dispatch
-	// loops still hammering the database. Building once and exec'ing the
-	// binary directly means there's exactly one process to track and
-	// killProcessGroup reliably reaches it.
-	binPath, err := aw.buildApp(ctx.Context())
-	if err != nil {
-		return fmt.Errorf("build failed: %w", err)
+	// A rename, not a copy over the old file: the old binary may still be
+	// mapped by a process on its way out, and macOS can kill a process whose
+	// executable is rewritten in place.
+	if err := os.Rename(built, binPath); err != nil {
+		return fmt.Errorf("move new build into place: %w", err)
 	}
+
+	ctx.Success(fmt.Sprintf("Starting %s...", aw.app.Name))
 
 	// The app outlives any one command context: killProcessGroup stops it
 	// gracefully on reload and shutdown, and a context cancel would SIGKILL

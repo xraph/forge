@@ -75,9 +75,9 @@ func TestBuildApp_multiFileMainPackage(t *testing.T) {
 				mainFile: tt.mainFile,
 			}
 
-			binPath, err := aw.buildApp(context.Background())
+			built, _, err := aw.buildApp(context.Background())
 			require.NoError(t, err)
-			assert.FileExists(t, binPath)
+			assert.FileExists(t, built)
 		})
 	}
 }
